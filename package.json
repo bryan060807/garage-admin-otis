@@ -10,7 +10,7 @@
     "dev": "node scripts/run-with-sites-env.mjs vite",
     "build": "node scripts/build-verified.mjs",
     "start": "node scripts/run-with-sites-env.mjs vinext start",
-    "test": "npm run build && node --test tests/rendered-html.test.mjs",
+    "test": "npm run build && node --experimental-strip-types --test tests/*.test.mjs",
     "validate:artifact": "node scripts/validate-artifact.mjs",
     "lint": "node scripts/run-with-sites-env.mjs eslint . --ignore-pattern dist --ignore-pattern .next",
     "db:generate": "node scripts/run-with-sites-env.mjs drizzle-kit generate"

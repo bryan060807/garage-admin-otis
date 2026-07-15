@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useState, type ComponentType } from "react";
 import OtisConversation from "./OtisConversation";
 import { createBriefing, normalizeHealth, normalizeLogs, normalizeServiceInventory, previewInventory, previewLogs, type Condition, type ObservedLogs, type ObservedService } from "./observed-evidence";
+import { buildOperatorContext, type OperatorPriority } from "./operator-context";
 
 type Service = ObservedService;
 
@@ -41,6 +42,7 @@ export default function Home() {
   const hasAffectedDependency = selected.dependencies?.some((name) => serviceCondition(services.find((service) => service.name === name) || selected) !== "healthy");
   const briefing = useMemo(() => createBriefing(services), [services]);
   const selectedLogs = logs.serviceName === selected.name ? logs : previewLogs(selected.observedAt);
+  const operatorContext = useMemo(() => buildOperatorContext(services, selected.name, selectedLogs), [services, selected.name, selectedLogs]);
 
   const flash = useCallback((message: string) => {
     setToast(message);
@@ -238,6 +240,8 @@ export default function Home() {
             <button className="talk-to-otis" onClick={() => setOtisOpen(true)}><span>TALK TO OTIS</span><small>Short, evidence-aware conversation</small><b>→</b></button>
           </article>
 
+          <OperatorPriorities priorities={operatorContext.priorities} />
+
           <article className="approval-queue panel">
             <div className="panel-heading compact"><div><p className="eyebrow">GUARDED ACTIONS</p><h2>Approval Queue</h2></div><span className="count-badge">1</span></div>
             <button className="approval-card" onClick={() => setApprovalOpen(true)}><span><small>PROPOSAL REQUIRED</small><b>Restart selected service</b><em>Rollback requires operator review</em></span><strong>REVIEW →</strong></button>
@@ -281,6 +285,18 @@ export default function Home() {
 
 function EvidenceCard({ label, value, tone, note }: { label: string; value: string; tone: string; note: string }) {
   return <div className={`evidence-card ${tone}`}><span>{label}</span><b>{value}</b><small>{note}</small></div>;
+}
+
+function OperatorPriorities({ priorities }: { priorities: OperatorPriority[] }) {
+  const [expanded, setExpanded] = useState<string | null>(null);
+  return <article className="operator-priorities panel" aria-label="Operator priorities">
+    <div className="panel-heading compact"><div><p className="eyebrow">OBSERVED PRIORITIES</p><h2>Operator priorities</h2></div><span className="priority-count">{priorities.length}</span></div>
+    {priorities.length === 0 ? <p className="priority-empty">No priority was derived from the current observed evidence.</p> : <div className="priority-list">{priorities.map((priority) => <section key={priority.id} className={`priority ${priority.severity}`}>
+      <div><span>{priority.severity.toUpperCase()}</span><b>{priority.title}</b><p>{priority.summary}</p></div>
+      <button aria-expanded={expanded === priority.id} onClick={() => setExpanded((current) => current === priority.id ? null : priority.id)}>WHY</button>
+      {expanded === priority.id && <div className="priority-why"><b>Evidence used</b>{priority.evidence.map((input) => <p key={`${input.label}-${input.observedAt}`}><span>{input.label}</span>{input.value}<small>{input.source.toUpperCase()} · {input.observedAt}</small></p>)}</div>}
+    </section>)}</div>}
+  </article>;
 }
 
 function DependencyGraph({ selected, services, onSelect }: { selected: Service; services: Service[]; onSelect: (name: string) => void }) {

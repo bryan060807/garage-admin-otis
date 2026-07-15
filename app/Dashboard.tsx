@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState, type ComponentType } from "r
 import OtisConversation from "./OtisConversation";
 import { createBriefing, normalizeHealth, normalizeLogs, normalizeServiceInventory, previewInventory, previewLogs, type Condition, type ObservedLogs, type ObservedService } from "./observed-evidence";
 import { buildOperatorContext, type OperatorPriority } from "./operator-context";
+import { createObservationInspectorSnapshot, isObservationInspectorEnabled, type ObservationInspectorSnapshot } from "./observation-inspector";
 
 type Service = ObservedService;
 
@@ -43,6 +44,8 @@ export default function Home() {
   const briefing = useMemo(() => createBriefing(services), [services]);
   const selectedLogs = logs.serviceName === selected.name ? logs : previewLogs(selected.observedAt, selected.name);
   const operatorContext = useMemo(() => buildOperatorContext(services, selected.name, selectedLogs), [services, selected.name, selectedLogs]);
+  const observationInspector = useMemo(() => createObservationInspectorSnapshot(services, selectedLogs, operatorContext), [services, selectedLogs, operatorContext]);
+  const showObservationInspector = isObservationInspectorEnabled(process.env.NODE_ENV);
 
   const flash = useCallback((message: string) => {
     setToast(message);
@@ -242,6 +245,8 @@ export default function Home() {
 
           <OperatorPriorities priorities={operatorContext.priorities} />
 
+          {showObservationInspector && <ObservationInspector snapshot={observationInspector} />}
+
           <article className="approval-queue panel">
             <div className="panel-heading compact"><div><p className="eyebrow">GUARDED ACTIONS</p><h2>Approval Queue</h2></div><span className="count-badge">1</span></div>
             <button className="approval-card" onClick={() => setApprovalOpen(true)}><span><small>PROPOSAL REQUIRED</small><b>Restart selected service</b><em>Rollback requires operator review</em></span><strong>REVIEW →</strong></button>
@@ -297,6 +302,23 @@ function OperatorPriorities({ priorities }: { priorities: OperatorPriority[] }) 
       {expanded === priority.id && <div className="priority-why"><b>Evidence used</b>{priority.evidence.map((input) => <p key={`${input.metadata.label}-${input.observedAt}`}><span>{input.metadata.label}</span>{input.metadata.value}<small>{input.source.toUpperCase()} · {input.observedAt}</small></p>)}</div>}
     </section>)}</div>}
   </article>;
+}
+
+function ObservationInspector({ snapshot }: { snapshot: ObservationInspectorSnapshot }) {
+  return <article className="observation-inspector panel" aria-label="Developer observation inspector">
+    <div className="panel-heading compact"><div><p className="eyebrow">DEVELOPMENT ONLY</p><h2>Observation Inspector</h2></div><span className="priority-count">{snapshot.observations.length}</span></div>
+    <p>Read-only view of the shared observation model and derived Why trace links.</p>
+    <dl className="inspector-context"><div><dt>CONTEXT</dt><dd>{snapshot.contextSummary.source} · {snapshot.contextSummary.observedAt}</dd></div><div><dt>SELECTED</dt><dd>{snapshot.contextSummary.selectedService} · {snapshot.contextSummary.selectedServiceState}</dd></div><div><dt>STATES</dt><dd>inventory {snapshot.contextSummary.inventoryState} · logs {snapshot.contextSummary.logsState}</dd></div></dl>
+    <InspectorGroups groups={snapshot.groups} />
+    <details><summary>OPERATOR CONTEXT</summary><pre className="inspector-json">{JSON.stringify(snapshot.operatorContext, null, 2)}</pre></details>
+    <details open><summary>SHARED OBSERVATIONS ({snapshot.observations.length})</summary><div className="inspector-list">{snapshot.observations.map((observed) => <div key={observationKey(observed)}><b>{observed.subject}</b><span>{observed.kind} · {observed.source} · {observed.observedAt}</span><small>{JSON.stringify(observed.metadata)}</small></div>)}</div></details>
+    <details open><summary>WHY TRACE ({snapshot.priorities.length})</summary><div className="inspector-list">{snapshot.priorities.map((priority) => <div key={priority.id}><b>{priority.severity} · {priority.id}</b><span>{priority.title}</span>{priority.evidence.map((evidence) => <small key={`${priority.id}-${evidence.label}`}>{evidence.label}: {evidence.value} → {evidence.observationKeys.join(", ") || "no shared observation match"}</small>)}</div>)}</div></details>
+  </article>;
+}
+
+function InspectorGroups({ groups }: { groups: ObservationInspectorSnapshot["groups"] }) {
+  const sections = [["SUBJECT", groups.bySubject], ["KIND", groups.byKind], ["SOURCE", groups.bySource], ["OBSERVED AT", groups.byObservedAt]] as const;
+  return <div className="inspector-groups">{sections.map(([label, entries]) => <section key={label}><b>{label}</b><span>{entries.map((entry) => `${entry.value} (${entry.count})`).join(" · ")}</span></section>)}</div>;
 }
 
 function DependencyGraph({ selected, services, onSelect }: { selected: Service; services: Service[]; onSelect: (name: string) => void }) {

@@ -43,6 +43,19 @@ test("renders development preview metadata", async () => {
   assert.match(await response.text(), developmentPreviewMeta);
 });
 
+test("does not render the developer observation inspector in the production operator UI", async () => {
+  const worker = await loadWorker();
+  const response = await worker.fetch(
+    new Request("http://localhost/", {
+      headers: { accept: "text/html", "oai-authenticated-user-email": "operator@example.test" },
+    }),
+    workerEnvironment,
+    executionContext,
+  );
+
+  assert.doesNotMatch(await response.text(), /Observation Inspector/);
+});
+
 test("rejects unauthenticated Garage API bridge requests", async () => {
   const worker = await loadWorker();
   const response = await worker.fetch(

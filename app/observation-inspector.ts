@@ -1,9 +1,11 @@
 import type { ObservedLogs, ObservedService } from "./observed-evidence.ts";
-import type { Observation } from "./observation.ts";
+import { observationId, type Observation } from "./observation.ts";
 import type { OperatorContext, OperatorPriority } from "./operator-context.ts";
+import { createOperatorTimeline, type OperatorTimelineEntry } from "./operator-timeline.ts";
 
 export type ObservationInspectorSnapshot = {
   observations: Observation[];
+  timeline: OperatorTimelineEntry[];
   groups: {
     bySubject: Array<{ value: string; count: number }>;
     byKind: Array<{ value: string; count: number }>;
@@ -36,7 +38,7 @@ export function isObservationInspectorEnabled(nodeEnv: string | undefined): bool
 }
 
 export function observationKey(observed: Pick<Observation, "subject" | "kind" | "source" | "observedAt">): string {
-  return [observed.subject, observed.kind, observed.source, observed.observedAt].join("|");
+  return observationId(observed);
 }
 
 function compareObservations(left: Observation, right: Observation): number {
@@ -71,6 +73,7 @@ export function createObservationInspectorSnapshot(
   const observations = sharedObservations(services, logs);
   return {
     observations,
+    timeline: createOperatorTimeline(observations),
     groups: {
       bySubject: countBy(observations.map((observed) => observed.subject)),
       byKind: countBy(observations.map((observed) => observed.kind)),

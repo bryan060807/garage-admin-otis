@@ -245,6 +245,8 @@ export default function Home() {
 
           <OperatorPriorities priorities={operatorContext.priorities} />
 
+          <OperatorTimeline entries={observationInspector.timeline} />
+
           {showObservationInspector && <ObservationInspector snapshot={observationInspector} />}
 
           <article className="approval-queue panel">
@@ -304,6 +306,17 @@ function OperatorPriorities({ priorities }: { priorities: OperatorPriority[] }) 
   </article>;
 }
 
+function OperatorTimeline({ entries }: { entries: ObservationInspectorSnapshot["timeline"] }) {
+  const unavailableEntries = entries.filter((entry) => entry.source === "unavailable" || entry.severity === "unavailable");
+  return <article className="operator-timeline panel" aria-label="Operator timeline">
+    <div className="panel-heading compact"><div><p className="eyebrow">CURRENT OBSERVATION STORY</p><h2>Operator Timeline</h2></div><span className="priority-count">{entries.length}</span></div>
+    {entries.length === 0 ? <p className="timeline-empty">No observations are available for this timeline.</p> : <>
+      {unavailableEntries.length > 0 && <p className="timeline-unavailable">{unavailableEntries.length} observation{unavailableEntries.length === 1 ? " is" : "s are"} unavailable. No historical event has been inferred.</p>}
+      <ol className="timeline-list">{entries.map((entry) => <li key={entry.id}><time>{entry.observedAt}</time><div><b>{entry.type}</b><span>{entry.subject} · {entry.source}{entry.severity ? ` · ${entry.severity}` : ""}</span><small>Observation: {entry.observationIds.join(", ")}</small></div></li>)}</ol>
+    </>}
+  </article>;
+}
+
 function ObservationInspector({ snapshot }: { snapshot: ObservationInspectorSnapshot }) {
   return <article className="observation-inspector panel" aria-label="Developer observation inspector">
     <div className="panel-heading compact"><div><p className="eyebrow">DEVELOPMENT ONLY</p><h2>Observation Inspector</h2></div><span className="priority-count">{snapshot.observations.length}</span></div>
@@ -312,6 +325,7 @@ function ObservationInspector({ snapshot }: { snapshot: ObservationInspectorSnap
     <InspectorGroups groups={snapshot.groups} />
     <details><summary>OPERATOR CONTEXT</summary><pre className="inspector-json">{JSON.stringify(snapshot.operatorContext, null, 2)}</pre></details>
     <details open><summary>SHARED OBSERVATIONS ({snapshot.observations.length})</summary><div className="inspector-list">{snapshot.observations.map((observed) => <div key={observationKey(observed)}><b>{observed.subject}</b><span>{observed.kind} · {observed.source} · {observed.observedAt}</span><small>{JSON.stringify(observed.metadata)}</small></div>)}</div></details>
+    <details open><summary>OPERATOR TIMELINE ({snapshot.timeline.length})</summary><div className="inspector-list">{snapshot.timeline.map((entry) => <div key={entry.id}><b>{entry.type} · {entry.subject}</b><span>{entry.source} · {entry.observedAt}{entry.severity ? ` · ${entry.severity}` : ""}</span><small>Observation IDs: {entry.observationIds.join(", ")}</small></div>)}</div></details>
     <details open><summary>WHY TRACE ({snapshot.priorities.length})</summary><div className="inspector-list">{snapshot.priorities.map((priority) => <div key={priority.id}><b>{priority.severity} · {priority.id}</b><span>{priority.title}</span>{priority.evidence.map((evidence) => <small key={`${priority.id}-${evidence.label}`}>{evidence.label}: {evidence.value} → {evidence.observationKeys.join(", ") || "no shared observation match"}</small>)}</div>)}</div></details>
   </article>;
 }

@@ -25,3 +25,7 @@ export function observation<
 >(input: Observation<Kind, Metadata>): Observation<Kind, Metadata> {
   return input;
 }
+
+export function observationId(observed: Pick<Observation, "subject" | "kind" | "source" | "observedAt">): string {
+  return [observed.subject, observed.kind, observed.source, observed.observedAt].join("|");
+}

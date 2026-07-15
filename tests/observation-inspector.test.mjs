@@ -37,3 +37,10 @@ test("links each Why entry back to its shared observation", () => {
     observationKeys: ["alpha|service-health|live|2026-07-15T12:00:00.000Z"],
   }]);
 });
+
+test("exposes timeline entries with the same trace ids used by Why", () => {
+  const current = snapshot();
+  const whyObservationId = current.priorities.find((priority) => priority.id === "service:alpha:blocked")?.evidence[0]?.observationKeys[0];
+  assert.ok(whyObservationId);
+  assert.ok(current.timeline.some((entry) => entry.observationIds.includes(whyObservationId)));
+});

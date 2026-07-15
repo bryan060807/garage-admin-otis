@@ -1,13 +1,30 @@
-# vinext-starter
+# Garage Admin V2 — Otis Control Center
 
-A clean full-stack starter running on
-[vinext](https://github.com/cloudflare/vinext), with optional Cloudflare D1 and
-Drizzle support.
+An operator dashboard running on [vinext](https://github.com/cloudflare/vinext).
+
+## Production connection boundary
+
+The dashboard requires Sign in with ChatGPT. Its browser only calls same-origin
+`/api/*` routes; those routes require the signed-in operator and proxy a narrow,
+allowlisted Garage API surface. Configure these server-side deployment secrets:
+
+- `GARAGE_API_BASE_URL` — HTTPS origin for the guarded Garage API (no path,
+  query, fragment, or embedded credentials).
+- `GARAGE_API_AUTH_TOKEN` — value sent upstream as `X-AIBRY-AUTH`.
+- `OPENAI_API_KEY` — optional Otis conversation capability.
+
+The API base URL and credentials must never be put in browser storage or a
+public environment variable. If the Garage bridge is unavailable, the UI stays
+in clearly labelled preview-evidence mode and action proposals remain blocked.
+Upstream calls time out after eight seconds and accept only bounded JSON
+responses; upstream error bodies are not relayed to the browser. A failing
+bridge therefore cannot indefinitely occupy an operator request or disclose its
+diagnostic payload through this dashboard.
 
 ## Prerequisites
 
 - Node.js `>=22.13.0`
-- Linux with `flock`, `curl`, and GNU `timeout`
+- Node.js-managed npm (Windows, macOS, and Linux supported)
 
 ## Sites Lifecycle
 
@@ -15,9 +32,9 @@ The Sites lifecycle CLI runs the locked dependency install before returning this
 
 This starter does not use `wrangler.jsonc`.
 
-`install:ci` is intentionally a single, non-retrying `npm ci`. It refuses a concurrent install for the same project, consumes a matching image-seeded npm cache with `--prefer-offline` while retaining registry fallback for a missing cache object, otherwise downloads and verifies the complete vinext tarball recorded in `package-lock.json`, limits npm to one socket, and terminates a stalled install. `build` applies a short timeout and then validates the Sites artifact. These helpers target Linux and use GNU `timeout`; they are not native macOS scripts.
+`install:ci` is intentionally a single, non-retrying `npm ci`. It refuses a concurrent invocation for the same project, consumes a matching image-seeded npm cache when available, limits npm to one socket, and terminates a stalled install. `build` applies a short timeout and then validates the Sites artifact. These helpers are implemented in Node and support Windows, macOS, and Linux.
 
-Scripts that need writable project-scoped home, npm, XDG, and temporary paths use `scripts/sites-env.sh`. The `dev` and `start` scripts honor the caller's runtime environment and keep Wrangler logs inside the checkout. The generated `.sites-runtime/` directory is disposable and ignored by Git.
+Scripts that need writable project-scoped home, npm, XDG, and temporary paths use `scripts/sites-runtime.mjs`. The generated `.sites-runtime/` directory is disposable and ignored by Git.
 
 ## Included Shape
 

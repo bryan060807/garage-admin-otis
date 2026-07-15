@@ -13,8 +13,8 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Starter Project",
-  description: "A clean starting point for building your site.",
+  title: "Garage Admin V2 — Otis Control Center",
+  description: "A guarded operator workspace for Garage Admin V2.",
   other: {
     "codex-preview": "development",
   },

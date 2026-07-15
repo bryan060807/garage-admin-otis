@@ -6,14 +6,14 @@
     "node": ">=22.13.0"
   },
   "scripts": {
-    "install:ci": "bash scripts/install-ci.sh",
-    "dev": "WRANGLER_LOG_PATH=.wrangler/wrangler.log vite",
-    "build": "bash scripts/build-verified.sh",
-    "start": "WRANGLER_LOG_PATH=.wrangler/wrangler.log vinext start",
+    "install:ci": "node scripts/install-ci.mjs",
+    "dev": "node scripts/run-with-sites-env.mjs vite",
+    "build": "node scripts/build-verified.mjs",
+    "start": "node scripts/run-with-sites-env.mjs vinext start",
     "test": "npm run build && node --test tests/rendered-html.test.mjs",
-    "validate:artifact": "bash scripts/validate-artifact.sh",
-    "lint": "bash scripts/sites-env.sh -- eslint . --ignore-pattern dist --ignore-pattern .next",
-    "db:generate": "bash scripts/sites-env.sh -- drizzle-kit generate"
+    "validate:artifact": "node scripts/validate-artifact.mjs",
+    "lint": "node scripts/run-with-sites-env.mjs eslint . --ignore-pattern dist --ignore-pattern .next",
+    "db:generate": "node scripts/run-with-sites-env.mjs drizzle-kit generate"
   },
   "dependencies": {
     "drizzle-orm": "0.45.2",

@@ -41,7 +41,7 @@ export default function Home() {
   const healthyCount = services.length - attention.length;
   const hasAffectedDependency = selected.dependencies?.some((name) => serviceCondition(services.find((service) => service.name === name) || selected) !== "healthy");
   const briefing = useMemo(() => createBriefing(services), [services]);
-  const selectedLogs = logs.serviceName === selected.name ? logs : previewLogs(selected.observedAt);
+  const selectedLogs = logs.serviceName === selected.name ? logs : previewLogs(selected.observedAt, selected.name);
   const operatorContext = useMemo(() => buildOperatorContext(services, selected.name, selectedLogs), [services, selected.name, selectedLogs]);
 
   const flash = useCallback((message: string) => {
@@ -93,7 +93,7 @@ export default function Home() {
       const response = await fetch(`/api/services/${encodeURIComponent(selected.name)}/logs`, { cache: "no-store" });
       if (!response.ok) throw new Error();
       const data = await response.json();
-      const observedLogs = normalizeLogs(data, { source: "live", observedAt: new Date().toISOString() });
+      const observedLogs = normalizeLogs(data, { source: "live", observedAt: new Date().toISOString() }, selected.name);
       if (!observedLogs) throw new Error();
       setLogs({ ...observedLogs, serviceName: selected.name });
       flash("Bounded log evidence attached");
@@ -107,7 +107,7 @@ export default function Home() {
     try {
       const response = await fetch(`/api/services/${encodeURIComponent(selected.name)}/health`, { cache: "no-store" });
       if (!response.ok) throw new Error();
-      const health = normalizeHealth(await response.json(), { source: "live", observedAt: new Date().toISOString() });
+      const health = normalizeHealth(await response.json(), { source: "live", observedAt: new Date().toISOString() }, selected.name);
       if (!health) throw new Error();
       setServices((current) => current.map((service) => service.name === selected.name ? { ...service, health, source: "live", observedAt: health.observedAt } : service));
       flash("Observed health evidence attached");
@@ -294,7 +294,7 @@ function OperatorPriorities({ priorities }: { priorities: OperatorPriority[] }) 
     {priorities.length === 0 ? <p className="priority-empty">No priority was derived from the current observed evidence.</p> : <div className="priority-list">{priorities.map((priority) => <section key={priority.id} className={`priority ${priority.severity}`}>
       <div><span>{priority.severity.toUpperCase()}</span><b>{priority.title}</b><p>{priority.summary}</p></div>
       <button aria-expanded={expanded === priority.id} onClick={() => setExpanded((current) => current === priority.id ? null : priority.id)}>WHY</button>
-      {expanded === priority.id && <div className="priority-why"><b>Evidence used</b>{priority.evidence.map((input) => <p key={`${input.label}-${input.observedAt}`}><span>{input.label}</span>{input.value}<small>{input.source.toUpperCase()} · {input.observedAt}</small></p>)}</div>}
+      {expanded === priority.id && <div className="priority-why"><b>Evidence used</b>{priority.evidence.map((input) => <p key={`${input.metadata.label}-${input.observedAt}`}><span>{input.metadata.label}</span>{input.metadata.value}<small>{input.source.toUpperCase()} · {input.observedAt}</small></p>)}</div>}
     </section>)}</div>}
   </article>;
 }

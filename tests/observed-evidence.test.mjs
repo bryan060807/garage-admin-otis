@@ -7,7 +7,16 @@ const live = { source: "live", observedAt: "2026-07-15T12:00:00.000Z" };
 
 test("normalizes valid live inventory and health evidence", () => {
   const services = normalizeServiceInventory({ items: [{ name: "garage-admin-v2", displayName: "Garage Admin", host: "windows", health: { status: "healthy", readiness: "pass", latencyMs: 42, process: "online", port: 4010 }, dependencies: ["windows-garage-api"] }] }, live);
-  assert.deepEqual(services?.[0].health, { ...live, status: "healthy", readiness: "pass", latency: "42 ms", process: "online", port: "4010" });
+  assert.deepEqual(services?.[0].health, {
+    ...live,
+    status: "healthy",
+    readiness: "pass",
+    latency: "42 ms",
+    process: "online",
+    port: "4010",
+    observation: { subject: "garage-admin-v2", kind: "service-health", ...live, severity: "healthy", metadata: { readiness: "pass", latency: "42 ms", process: "online", port: "4010" } },
+  });
+  assert.deepEqual(services?.[0].observation, { subject: "garage-admin-v2", kind: "service-inventory", ...live, severity: "healthy", metadata: { displayName: "Garage Admin", host: "windows", dependencies: ["windows-garage-api"], activity: undefined } });
   assert.deepEqual(normalizeHealth({ status: "degraded", readiness: "fail" }, live)?.status, "degraded");
 });
 
@@ -17,6 +26,7 @@ test("rejects malformed live responses so callers can use preview fallback", () 
   assert.equal(normalizeHealth("not-an-object", live), null);
   assert.equal(normalizeLogs({ logs: { unexpected: true } }, live), null);
   assert.equal(previewInventory(live.observedAt)[0].health.status, "unavailable");
+  assert.equal(previewLogs(live.observedAt).observation.severity, "unavailable");
 });
 
 test("bounds logs to exactly the last twelve safe lines", () => {
@@ -62,5 +72,30 @@ test("marks preview context unavailable and exposes concrete why evidence", () =
   assert.equal(context.inventory.state, "unavailable");
   assert.equal(context.selectedService.state, "unavailable");
   assert.equal(context.logs.state, "unavailable");
-  assert.deepEqual(inventoryPriority?.evidence, [{ label: "Service inventory", value: "preview / unavailable", source: "preview", observedAt }]);
+  assert.deepEqual(inventoryPriority?.evidence, [{
+    subject: "live-inventory-unavailable",
+    kind: "priority-evidence",
+    source: "preview",
+    observedAt,
+    severity: "unavailable",
+    metadata: { label: "Service inventory", value: "preview / unavailable" },
+  }]);
+});
+
+test("derives unavailable context and Why evidence from shared observations", () => {
+  const unavailableLogs = previewLogs("unavailable", "selected-service");
+  const context = buildOperatorContext([], "selected-service", unavailableLogs);
+  const inventoryPriority = context.priorities.find((priority) => priority.id === "inventory:unavailable");
+  const logPriority = context.priorities.find((priority) => priority.id === "logs:selected-service:unavailable");
+  assert.equal(context.source, "unavailable");
+  assert.equal(context.inventory.state, "unavailable");
+  assert.deepEqual(inventoryPriority?.evidence[0], {
+    subject: "service-inventory",
+    kind: "priority-evidence",
+    source: "unavailable",
+    observedAt: "unavailable",
+    severity: "unavailable",
+    metadata: { label: "Service inventory", value: "unavailable / unavailable" },
+  });
+  assert.equal(logPriority, undefined);
 });

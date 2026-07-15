@@ -1,14 +1,10 @@
-import type { EvidenceSource, ObservedHealth, ObservedLogs, ObservedService } from "./observed-evidence";
+import type { EvidenceSource, ObservedHealth, ObservedLogs, ObservedService } from "./observed-evidence.ts";
+import type { Observation } from "./observation.ts";
 
 export type EvidenceState = "available" | "unavailable";
 export type PrioritySeverity = "info" | "attention" | "critical";
 
-export type EvidenceInput = {
-  label: string;
-  value: string;
-  source: EvidenceSource;
-  observedAt: string;
-};
+export type EvidenceInput = Observation<"priority-evidence", { label: string; value: string }>;
 
 export type OperatorPriority = {
   id: string;
@@ -46,18 +42,18 @@ export type OperatorContext = {
 const severityRank: Record<PrioritySeverity, number> = { critical: 0, attention: 1, info: 2 };
 const unavailableLogLine = "unavailable — no observed log line";
 
-function evidence(label: string, value: string, source: EvidenceSource, observedAt: string): EvidenceInput {
-  return { label, value, source, observedAt };
+function evidence(label: string, value: string, observed: Observation): EvidenceInput {
+  return { subject: observed.subject, kind: "priority-evidence", source: observed.source, observedAt: observed.observedAt, severity: observed.severity, metadata: { label, value } };
 }
 
 function stateForHealth(health: ObservedHealth): EvidenceState {
-  return health.source === "preview" || health.status === "unavailable" ? "unavailable" : "available";
+  return health.observation.source !== "live" || health.observation.severity === "unavailable" ? "unavailable" : "available";
 }
 
 function priorityForService(service: ObservedService): OperatorPriority | null {
   const health = service.health;
-  const status = health.status;
-  const serviceEvidence = evidence("Observed health", `${service.displayName}: ${status}`, health.source, health.observedAt);
+  const status = health.observation.severity || health.status;
+  const serviceEvidence = evidence("Observed health", `${service.displayName}: ${status}`, health.observation);
   if (status === "blocked") {
     return { id: `service:${service.name}:blocked`, severity: "critical", title: `${service.displayName} is blocked`, summary: "Blocked health was observed in the current service inventory.", serviceName: service.name, evidence: [serviceEvidence] };
   }
@@ -80,10 +76,10 @@ function sortPriorities(priorities: OperatorPriority[]): OperatorPriority[] {
 
 export function buildOperatorContext(services: ObservedService[], selectedName: string, logs: ObservedLogs): OperatorContext {
   const selected = services.find((service) => service.name === selectedName) || services[0];
-  const inventorySource = services[0]?.source || "preview";
-  const inventoryObservedAt = services[0]?.observedAt || "unavailable";
-  const inventoryState: EvidenceState = inventorySource === "preview" ? "unavailable" : "available";
-  const logState: EvidenceState = logs.source === "preview" || logs.lines.every((line) => line === unavailableLogLine) ? "unavailable" : "available";
+  const inventorySource: EvidenceSource = services[0]?.observation.source || "unavailable";
+  const inventoryObservedAt = services[0]?.observation.observedAt || "unavailable";
+  const inventoryState: EvidenceState = inventorySource === "live" ? "available" : "unavailable";
+  const logState: EvidenceState = logs.observation.source !== "live" || logs.lines.every((line) => line === unavailableLogLine) ? "unavailable" : "available";
   const priorities = services.flatMap((service) => {
     const priority = priorityForService(service);
     return priority ? [priority] : [];
@@ -94,8 +90,8 @@ export function buildOperatorContext(services: ObservedService[], selectedName: 
       id: "inventory:unavailable",
       severity: "info",
       title: "Live service inventory is unavailable",
-      summary: "Preview inventory is displayed and is not live operational evidence.",
-      evidence: [evidence("Service inventory", "preview / unavailable", inventorySource, inventoryObservedAt)],
+      summary: inventorySource === "preview" ? "Preview inventory is displayed and is not live operational evidence." : "No usable service inventory was observed.",
+      evidence: [evidence("Service inventory", `${inventorySource} / unavailable`, services[0]?.observation || { subject: "service-inventory", kind: "service-inventory", source: "unavailable", observedAt: "unavailable", severity: "unavailable", metadata: {} })],
     });
   }
   if (selected && logState === "unavailable") {
@@ -105,11 +101,11 @@ export function buildOperatorContext(services: ObservedService[], selectedName: 
       title: `Bounded logs are unavailable for ${selected.displayName}`,
       summary: "No live bounded log evidence is attached to the selected service.",
       serviceName: selected.name,
-      evidence: [evidence("Bounded logs", "unavailable", logs.source, logs.observedAt)],
+      evidence: [evidence("Bounded logs", "unavailable", logs.observation)],
     });
   }
 
-  const fallbackHealth: ObservedHealth = { source: "preview", observedAt: "unavailable", status: "unavailable", readiness: "unavailable", latency: "unavailable", process: "unavailable", port: "unavailable" };
+  const fallbackHealth: ObservedHealth = { source: "unavailable", observedAt: "unavailable", status: "unavailable", readiness: "unavailable", latency: "unavailable", process: "unavailable", port: "unavailable", observation: { subject: "service", kind: "service-health", source: "unavailable", observedAt: "unavailable", severity: "unavailable", metadata: { readiness: "unavailable", latency: "unavailable", process: "unavailable", port: "unavailable" } } };
   const selectedHealth = selected?.health || fallbackHealth;
   return {
     source: inventorySource,
@@ -121,7 +117,7 @@ export function buildOperatorContext(services: ObservedService[], selectedName: 
       state: stateForHealth(selectedHealth),
       health: selectedHealth,
     },
-    logs: { state: logState, source: logs.source, observedAt: logs.observedAt, lines: logs.lines },
+    logs: { state: logState, source: logs.observation.source, observedAt: logs.observation.observedAt, lines: logs.lines },
     priorities: sortPriorities(priorities),
   };
 }

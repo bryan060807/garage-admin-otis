@@ -56,7 +56,7 @@ test("does not render the developer observation inspector in the production oper
   assert.doesNotMatch(await response.text(), /Observation Inspector/);
 });
 
-test("rejects unauthenticated Garage API bridge requests", async () => {
+test("does not require a ChatGPT identity header for Garage API bridge requests", async () => {
   const worker = await loadWorker();
   const response = await worker.fetch(
     new Request("http://localhost/api/services", { headers: { accept: "application/json" } }),
@@ -64,8 +64,8 @@ test("rejects unauthenticated Garage API bridge requests", async () => {
     executionContext,
   );
 
-  assert.equal(response.status, 401);
-  assert.deepEqual(await response.json(), { error: "Operator sign-in is required." });
+  assert.equal(response.status, 503);
+  assert.deepEqual(await response.json(), { error: "Live Garage API credentials are not configured." });
 });
 
 test("does not attempt a live bridge request until it is configured", async () => {

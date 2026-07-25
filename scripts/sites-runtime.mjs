@@ -44,7 +44,16 @@ export async function createSitesEnvironment() {
     "npm_config_proxy", "npm_config_http_proxy", "npm_config_https_proxy",
   ]) delete env[key];
 
-  env.PATH = `${join(projectRoot, "node_modules", ".bin")}${delimiter}${env.PATH ?? ""}`;
+  const inheritedPath = process.env.Path ?? process.env.PATH ?? process.env.path ?? "";
+  for (const key of Object.keys(env)) {
+    if (key.toLowerCase() === "path") delete env[key];
+  }
+  const pathValue = [
+    join(projectRoot, "node_modules", ".bin"),
+    dirname(process.execPath),
+    inheritedPath,
+  ].filter(Boolean).join(delimiter);
+  env[process.platform === "win32" ? "Path" : "PATH"] = pathValue;
   return { env, paths };
 }
 

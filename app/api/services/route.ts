@@ -5,7 +5,7 @@ export const dynamic = "force-dynamic";
 export async function GET() {
   try {
     await requireGarageOperator();
-    return await garageApiFetch("/api/services");
+    return await garageApiFetch("/services");
   } catch (error) {
     return garageApiErrorResponse(error);
   }

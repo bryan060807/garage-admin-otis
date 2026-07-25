@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useState, type ComponentType } from "r
 import OtisConversation from "./OtisConversation";
 import { createBriefing, normalizeHealth, normalizeLogs, normalizeServiceInventory, previewInventory, previewLogs, type Condition, type ObservedLogs, type ObservedService } from "./observed-evidence";
 import { buildOperatorContext, type OperatorPriority } from "./operator-context";
-import { createObservationInspectorSnapshot, isObservationInspectorEnabled, type ObservationInspectorSnapshot } from "./observation-inspector";
+import { createObservationInspectorSnapshot, isObservationInspectorEnabled, observationKey, type ObservationInspectorSnapshot } from "./observation-inspector";
 
 type Service = ObservedService;
 
@@ -13,6 +13,7 @@ type EvidenceTab = "LOGS" | "HEALTH" | "CONFIG" | "DEPENDENCIES" | "RESTARTS";
 type Overlay = "repair" | "settings" | "tools" | null;
 
 const PHASES: Phase[] = ["Observed", "Evidence Collected", "Investigation", "Repair Proposed", "Awaiting Approval", "Repair Executed", "Verification", "Closed"];
+const INITIAL_PREVIEW_OBSERVED_AT = "1970-01-01T00:00:00.000Z";
 
 function serviceCondition(service: Service): Condition {
   return service.health.status;
@@ -23,7 +24,7 @@ function conditionLabel(condition: Condition) {
 }
 
 export default function Home() {
-  const [services, setServices] = useState<Service[]>(() => previewInventory(new Date().toISOString()));
+  const [services, setServices] = useState<Service[]>(() => previewInventory(INITIAL_PREVIEW_OBSERVED_AT));
   const [selectedName, setSelectedName] = useState("live-inventory-unavailable");
   const [connected, setConnected] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -35,7 +36,7 @@ export default function Home() {
   const [toolMode, setToolMode] = useState<"inspection" | "repair">("inspection");
   const [otisOpen, setOtisOpen] = useState(false);
   const [GarageSceneComponent, setGarageSceneComponent] = useState<ComponentType<{ services: Service[]; selectedName: string; onSelect: (name: string) => void; onOtisClick: () => void; otisSpeaking: boolean }> | null>(null);
-  const [logs, setLogs] = useState<ObservedLogs>(() => previewLogs(new Date().toISOString()));
+  const [logs, setLogs] = useState<ObservedLogs>(() => previewLogs(INITIAL_PREVIEW_OBSERVED_AT));
 
   const selected = useMemo(() => services.find((service) => service.name === selectedName) || services[0], [services, selectedName]);
   const attention = useMemo(() => services.filter((service) => serviceCondition(service) !== "healthy"), [services]);

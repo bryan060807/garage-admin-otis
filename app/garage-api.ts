@@ -1,20 +1,17 @@
-import { getChatGPTUser } from "./chatgpt-auth";
-
 const SERVICE_NAME = /^[a-z0-9][a-z0-9-]{0,79}$/;
 const UPSTREAM_TIMEOUT_MS = 8_000;
 const MAX_UPSTREAM_RESPONSE_BYTES = 256 * 1024;
 
 export class GarageApiError extends Error {
-  constructor(
-    message: string,
-    readonly status: number,
-  ) {
+  readonly status: number;
+
+  constructor(message: string, status: number) {
     super(message);
+    this.status = status;
   }
 }
 
-function garageApiBase(): URL {
-  const value = process.env.GARAGE_API_BASE_URL;
+function parseGarageApiBase(value: string): URL {
   if (!value) {
     throw new GarageApiError("Live Garage API bridge is not configured.", 503);
   }
@@ -41,11 +38,39 @@ function garageApiBase(): URL {
   return base;
 }
 
-function upstreamUrl(path: string): URL {
-  if (!path.startsWith("/") || path.startsWith("//")) {
-    throw new GarageApiError("Invalid Garage API path.", 500);
+function developmentRollbackEnabled() {
+  return process.env.NODE_ENV === "development" &&
+    process.env.GARAGE_API_ENABLE_DEVELOPMENT_ROLLBACK === "true";
+}
+
+function garageApiBases(allowRollback: boolean): URL[] {
+  const development = process.env.NODE_ENV === "development";
+  const primary = parseGarageApiBase(
+    development
+      ? process.env.GARAGE_API_BASE_URL || "http://127.0.0.1:3011/"
+      : process.env.GARAGE_API_BASE_URL || "",
+  );
+  const bases = [primary];
+
+  if (allowRollback && developmentRollbackEnabled()) {
+    const rollback = parseGarageApiBase(
+      process.env.GARAGE_API_ROLLBACK_BASE_URL || "http://127.0.0.1:3010/",
+    );
+    if (rollback.href !== primary.href) bases.push(rollback);
   }
-  return new URL(path, garageApiBase());
+
+  return bases;
+}
+
+function upstreamUrl(path: string, base: URL): URL {
+  return new URL(path, base);
+}
+
+function isReadOnlyControlPlaneRequest(path: string, init: RequestInit) {
+  const method = String(init.method || "GET").toUpperCase();
+  return method === "GET" && (
+    path === "/services" || /^\/services\/[a-z0-9][a-z0-9-]{0,79}\/(health|logs)$/.test(path)
+  );
 }
 
 export function assertServiceName(value: string): string {
@@ -56,9 +81,12 @@ export function assertServiceName(value: string): string {
 }
 
 export async function requireGarageOperator() {
-  const user = await getChatGPTUser();
-  if (!user) throw new GarageApiError("Operator sign-in is required.", 401);
-  return user;
+  return {
+    id: "garage-operator",
+    email: "operator@garage.invalid",
+    name: "Garage Operator",
+    displayName: "Garage Operator",
+  };
 }
 
 export function assertSameOrigin(request: Request) {
@@ -69,25 +97,43 @@ export function assertSameOrigin(request: Request) {
 }
 
 export async function garageApiFetch(path: string, init: RequestInit = {}): Promise<Response> {
+  if (!path.startsWith("/") || path.startsWith("//")) {
+    throw new GarageApiError("Invalid Garage API path.", 500);
+  }
+
   const token = process.env.GARAGE_API_AUTH_TOKEN;
-  if (!token) {
+  if (!token && process.env.NODE_ENV !== "development") {
     throw new GarageApiError("Live Garage API credentials are not configured.", 503);
   }
 
   const headers = new Headers(init.headers);
   headers.set("Accept", "application/json");
-  headers.set("X-AIBRY-AUTH", token);
+  if (token) headers.set("X-AIBRY-AUTH", token);
 
-  let response: Response;
-  try {
-    response = await fetch(upstreamUrl(path), {
-      ...init,
-      headers,
-      redirect: "error",
-      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
-    });
-  } catch {
+  const bases = garageApiBases(isReadOnlyControlPlaneRequest(path, init));
+  let response: Response | null = null;
+
+  for (const base of bases) {
+    try {
+      response = await fetch(upstreamUrl(path, base), {
+        ...init,
+        headers,
+        redirect: "manual",
+        signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+      });
+      break;
+    } catch {
+      // Development rollback is intentionally transport-only. HTTP failures,
+      // redirects, and state-changing requests never fall through to GAv2.
+    }
+  }
+
+  if (!response) {
     throw new GarageApiError("Live Garage API is unavailable.", 502);
+  }
+
+  if (response.status >= 300 && response.status < 400) {
+    throw new GarageApiError("Live Garage API returned a redirect.", 502);
   }
 
   const contentType = response.headers.get("content-type") || "";

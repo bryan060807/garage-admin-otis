@@ -7,15 +7,21 @@
   },
   "scripts": {
     "install:ci": "node scripts/install-ci.mjs",
+    "dev:server": "npm --prefix server run dev",
+    "diagnose:bridge": "npm --prefix server run diagnose:bridge",
     "dev": "node scripts/run-with-sites-env.mjs vite",
     "build": "node scripts/build-verified.mjs",
+    "start:server": "npm --prefix server start",
     "start": "node scripts/run-with-sites-env.mjs vinext start",
-    "test": "npm run build && node --experimental-strip-types --test tests/*.test.mjs",
+    "test": "npm run build && node --experimental-strip-types --test tests/*.test.mjs && npm run test:server",
+    "test:server": "npm --prefix server test",
     "validate:artifact": "node scripts/validate-artifact.mjs",
     "lint": "node scripts/run-with-sites-env.mjs eslint . --ignore-pattern dist --ignore-pattern .next",
     "db:generate": "node scripts/run-with-sites-env.mjs drizzle-kit generate"
   },
   "dependencies": {
+    "@react-three/drei": "^10.7.7",
+    "@react-three/fiber": "^9.6.1",
     "drizzle-orm": "0.45.2",
     "next": "16.2.6",
     "react": "19.2.6",

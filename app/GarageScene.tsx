@@ -1,681 +1,506 @@
-"use client";
+'use client';
 
-import { useEffect, useRef, useState } from "react";
-import * as THREE from "three";
+import { ContactShadows, OrbitControls } from '@react-three/drei';
+import { Canvas, useFrame, useThree } from '@react-three/fiber';
+import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import * as THREE from 'three';
+import type { ObservedService } from './observed-evidence';
 
-type SceneService = {
-  name: string;
-  displayName: string;
-  host: "windows" | "fedora";
-  condition?: string;
-};
+type EnvironmentState = 'live' | 'preview' | 'unavailable';
+type CameraPreset = 'overview' | 'rack' | 'otis';
 
-type Props = {
-  services: SceneService[];
+type GarageSceneProps = {
+  services: ObservedService[];
   selectedName: string;
   onSelect: (name: string) => void;
   onOtisClick: () => void;
   otisSpeaking: boolean;
 };
 
-type OtisRig = {
-  group: THREE.Group;
-  head: THREE.Group;
-  leftArm: THREE.Group;
-  rightArm: THREE.Group;
-  leftLeg: THREE.Group;
-  rightLeg: THREE.Group;
-  eyes: THREE.Mesh[];
+type SceneStatusProps = {
+  environment: EnvironmentState;
+  onlineCount: number;
 };
 
-const MACHINE_POSITIONS: Array<[number, number, number]> = [
-  [-5.45, 0, -3.65], [-3.25, 0, -4.15], [-1.08, 0, -4.45],
-  [1.08, 0, -4.45], [3.25, 0, -4.15], [5.45, 0, -3.65],
-];
+type GroupProps = {
+  position?: [number, number, number];
+  rotation?: [number, number, number];
+};
 
-function labelTexture(text: string, accent: string) {
-  const canvas = document.createElement("canvas");
-  canvas.width = 768;
-  canvas.height = 192;
-  const context = canvas.getContext("2d");
-  if (!context) return new THREE.Texture();
-  context.fillStyle = "#0d1412";
-  context.fillRect(0, 0, canvas.width, canvas.height);
-  context.fillStyle = accent;
-  context.fillRect(0, 0, 12, canvas.height);
-  context.strokeStyle = "#34443f";
-  context.lineWidth = 5;
-  context.strokeRect(2, 2, canvas.width - 4, canvas.height - 4);
-  context.fillStyle = "#77857f";
-  context.font = "700 32px ui-monospace, monospace";
-  context.fillText("SERVICE BAY · LIVE", 40, 56);
-  context.fillStyle = "#eef2ef";
-  context.font = "800 54px Arial";
-  context.fillText(text.slice(0, 22).toUpperCase(), 40, 132);
-  const texture = new THREE.CanvasTexture(canvas);
-  texture.colorSpace = THREE.SRGBColorSpace;
-  texture.anisotropy = 4;
-  return texture;
-}
+const PRESETS: Record<CameraPreset, { position: [number, number, number]; target: [number, number, number] }> = {
+  overview: { position: [8.8, 5.4, 11.8], target: [0, 1.35, -0.5] },
+  rack: { position: [0.9, 2.15, 1.35], target: [-3.35, 1.2, -1.15] },
+  otis: { position: [0.35, 2.0, 1.3], target: [1.55, 1.05, -1.55] },
+};
 
-function mat(color: number, roughness = .72, metalness = .35) {
-  return new THREE.MeshStandardMaterial({ color, roughness, metalness });
-}
-
-function addBox(
-  group: THREE.Object3D,
-  size: [number, number, number],
-  position: [number, number, number],
-  material: THREE.Material,
-  cast = true,
-) {
-  const mesh = new THREE.Mesh(new THREE.BoxGeometry(...size), material);
-  mesh.position.set(...position);
-  mesh.castShadow = cast;
-  mesh.receiveShadow = true;
-  group.add(mesh);
-  return mesh;
-}
-
-function addCylinder(
-  group: THREE.Object3D,
-  radius: number,
-  length: number,
-  position: [number, number, number],
-  material: THREE.Material,
-  rotation: [number, number, number] = [0, 0, 0],
-) {
-  const mesh = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, length, 16), material);
-  mesh.position.set(...position);
-  mesh.rotation.set(...rotation);
-  mesh.castShadow = true;
-  mesh.receiveShadow = true;
-  group.add(mesh);
-  return mesh;
-}
-
-function conditionColor(condition = "healthy") {
-  if (condition === "degraded" || condition === "blocked") return 0xe7a344;
-  if (condition === "watch") return 0x73a9a0;
-  return 0x63cb87;
-}
-
-function createMachine(service: SceneService, index: number) {
-  const accent = conditionColor(service.condition);
-  const group = new THREE.Group();
-  group.name = `machine:${service.name}`;
-  group.userData.serviceName = service.name;
-  group.position.set(...(MACHINE_POSITIONS[index % MACHINE_POSITIONS.length] || [0, 0, -4]));
-  group.rotation.y = group.position.x * -.028;
-
-  const frame = mat(0x35423f, .38, .72);
-  const dark = mat(0x0d1312, .82, .32);
-  const inset = mat(0x19221f, .52, .58);
-  const edge = mat(0x56645f, .28, .82);
-  addBox(group, [1.58, 3.38, 1.22], [0, 1.69, 0], frame);
-  addBox(group, [1.38, 3.14, 1.27], [0, 1.69, .015], dark);
-  addBox(group, [.06, 3.18, .08], [-.68, 1.69, .68], edge);
-  addBox(group, [.06, 3.18, .08], [.68, 1.69, .68], edge);
-
-  const leds: THREE.Mesh[] = [];
-  for (let unit = 0; unit < 6; unit += 1) {
-    const y = .43 + unit * .47;
-    addBox(group, [1.17, .32, .16], [0, y, .71], inset);
-    addBox(group, [.48, .055, .012], [.22, y, .8], mat(0x2b3935, .7, .25), false);
-    for (let light = 0; light < 3; light += 1) {
-      const active = light === 0;
-      const ledMaterial = new THREE.MeshStandardMaterial({
-        color: active ? accent : 0x315047,
-        emissive: active ? accent : 0x14251f,
-        emissiveIntensity: active ? 3.1 : .25,
-        roughness: .28,
-      });
-      const led = new THREE.Mesh(new THREE.SphereGeometry(.032, 10, 8), ledMaterial);
-      led.position.set(-.47 + light * .14, y, .81);
-      led.userData.pulseOffset = index * .7 + unit * .31;
-      if (active) leds.push(led);
-      group.add(led);
-    }
-  }
-
-  const sign = new THREE.Mesh(
-    new THREE.PlaneGeometry(1.52, .38),
-    new THREE.MeshBasicMaterial({ map: labelTexture(service.displayName, `#${accent.toString(16).padStart(6, "0")}`) }),
-  );
-  sign.position.set(0, 3.65, .64);
-  group.add(sign);
-
-  const ringMaterial = new THREE.MeshBasicMaterial({ color: accent, transparent: true, opacity: 0, depthWrite: false });
-  const selectionRing = new THREE.Mesh(new THREE.RingGeometry(.84, .92, 40), ringMaterial);
-  selectionRing.rotation.x = -Math.PI / 2;
-  selectionRing.position.set(0, .025, .12);
-  group.add(selectionRing);
-
-  const floorLight = new THREE.PointLight(accent, service.condition === "healthy" ? .38 : 1.15, 3.5, 2);
-  floorLight.position.set(0, .38, .92);
-  group.add(floorLight);
-  group.userData.leds = leds;
-  group.userData.selectionRing = selectionRing;
-  group.traverse((child) => { child.userData.serviceName = service.name; });
-  return group;
-}
-
-function limb(material: THREE.Material, length: number, radius: number) {
-  const pivot = new THREE.Group();
-  const mesh = new THREE.Mesh(new THREE.CapsuleGeometry(radius, length - radius * 2, 6, 10), material);
-  mesh.position.y = -length / 2;
-  mesh.castShadow = true;
-  pivot.add(mesh);
-  return pivot;
-}
-
-function buildOtis(): OtisRig {
-  const group = new THREE.Group();
-  group.name = "Otis";
-  group.userData.kind = "otis";
-
-  const uniform = mat(0x394742, .8, .08);
-  const shirt = mat(0x202b28, .82, .06);
-  const skin = mat(0xb98f6e, .88, 0);
-  const dark = mat(0x111715, .72, .18);
-  const boot = mat(0x090c0b, .8, .25);
-
-  const hips = addBox(group, [.62, .34, .34], [0, .93, 0], uniform);
-  hips.castShadow = true;
-  const torso = new THREE.Mesh(new THREE.CapsuleGeometry(.34, .58, 8, 16), shirt);
-  torso.position.y = 1.38;
-  torso.scale.set(1, 1, .76);
-  torso.castShadow = true;
-  group.add(torso);
-
-  const head = new THREE.Group();
-  head.position.y = 2.04;
-  const face = new THREE.Mesh(new THREE.SphereGeometry(.31, 22, 18), skin);
-  face.scale.y = 1.08;
-  face.castShadow = true;
-  head.add(face);
-  const hair = new THREE.Mesh(new THREE.SphereGeometry(.32, 18, 10, 0, Math.PI * 2, 0, Math.PI / 2), dark);
-  hair.position.y = .15;
-  head.add(hair);
-  const eyes: THREE.Mesh[] = [];
-  [-.115, .115].forEach((x) => {
-    const eye = new THREE.Mesh(new THREE.SphereGeometry(.027, 10, 8), dark);
-    eye.position.set(x, .025, .292);
-    eyes.push(eye);
-    head.add(eye);
-  });
-  const nose = new THREE.Mesh(new THREE.ConeGeometry(.035, .1, 8), skin);
-  nose.rotation.x = Math.PI / 2;
-  nose.position.set(0, -.035, .33);
-  head.add(nose);
-  group.add(head);
-
-  const leftArm = limb(uniform, .75, .105);
-  const rightArm = limb(uniform, .75, .105);
-  leftArm.position.set(-.43, 1.64, 0);
-  rightArm.position.set(.43, 1.64, 0);
-  group.add(leftArm, rightArm);
-  const leftHand = new THREE.Mesh(new THREE.SphereGeometry(.115, 12, 10), skin);
-  const rightHand = leftHand.clone();
-  leftHand.position.y = -.75;
-  rightHand.position.y = -.75;
-  leftArm.add(leftHand);
-  rightArm.add(rightHand);
-
-  const leftLeg = limb(uniform, .82, .13);
-  const rightLeg = limb(uniform, .82, .13);
-  leftLeg.position.set(-.18, .91, 0);
-  rightLeg.position.set(.18, .91, 0);
-  group.add(leftLeg, rightLeg);
-  [leftLeg, rightLeg].forEach((leg) => {
-    const shoe = new THREE.Mesh(new THREE.BoxGeometry(.25, .16, .39), boot);
-    shoe.position.set(0, -.82, .08);
-    shoe.castShadow = true;
-    leg.add(shoe);
-  });
-
-  const badge = new THREE.Mesh(new THREE.PlaneGeometry(.22, .15), new THREE.MeshBasicMaterial({ color: 0xe6dec5 }));
-  badge.position.set(.16, 1.48, .275);
-  group.add(badge);
-  group.position.set(4.2, .86, 1.25);
-  group.scale.setScalar(.92);
-  group.traverse((child) => { child.userData.kind = "otis"; });
-  return { group, head, leftArm, rightArm, leftLeg, rightLeg, eyes };
-}
-
-function addGarageDetails(room: THREE.Group) {
-  const steel = mat(0x313a37, .42, .72);
-  const concrete = mat(0x1b211f, .96, .04);
-  const painted = mat(0x25312d, .75, .22);
-  const red = mat(0x793626, .68, .28);
-  const rubber = mat(0x111413, .95, .02);
-
-  const floor = new THREE.Mesh(new THREE.PlaneGeometry(22, 22), concrete);
-  floor.rotation.x = -Math.PI / 2;
-  floor.receiveShadow = true;
-  room.add(floor);
-
-  const patchMaterial = new THREE.MeshBasicMaterial({ color: 0x090c0b, transparent: true, opacity: .17, depthWrite: false });
-  [[-5, 3, 1.8], [3.4, -.4, 2.4], [0, 4.7, 1.2]].forEach(([x, z, scale]) => {
-    const patch = new THREE.Mesh(new THREE.CircleGeometry(scale, 28), patchMaterial);
-    patch.rotation.x = -Math.PI / 2;
-    patch.position.set(x, .014, z);
-    patch.scale.y = .42;
-    room.add(patch);
-  });
-
-  const wall = mat(0x151d1a, .92, .12);
-  addBox(room, [22, 8, .32], [0, 4, -6.25], wall, false);
-  addBox(room, [.32, 8, 20], [-9.65, 4, 2], wall, false);
-  addBox(room, [.32, 8, 20], [9.65, 4, 2], wall, false);
-
-  for (let y = .45; y < 7.8; y += .56) addBox(room, [19.2, .018, .025], [0, y, -6.06], steel, false);
-  for (let x = -8; x <= 8; x += 4) addBox(room, [.17, .17, 18], [x, 6.55, 1.4], steel, false);
-  for (let z = -5; z <= 7; z += 3) addBox(room, [19, .15, .15], [0, 6.55, z], steel, false);
-
-  const door = new THREE.Group();
-  addBox(door, [5.6, 4.9, .12], [0, 2.45, 0], mat(0x242d2a, .62, .68), false);
-  for (let y = .38; y < 4.8; y += .43) addBox(door, [5.4, .035, .04], [0, y, .08], steel, false);
-  addBox(door, [.18, 5.2, .28], [-2.9, 2.6, 0], steel, false);
-  addBox(door, [.18, 5.2, .28], [2.9, 2.6, 0], steel, false);
-  door.position.set(-6.25, 0, -6.02);
-  room.add(door);
-
-  const officeWindow = new THREE.Mesh(
-    new THREE.PlaneGeometry(3.1, 1.45),
-    new THREE.MeshStandardMaterial({ color: 0x183330, emissive: 0x183c38, emissiveIntensity: .65, roughness: .24, metalness: .2 }),
-  );
-  officeWindow.position.set(5.8, 3.55, -6.04);
-  room.add(officeWindow);
-  addBox(room, [3.35, .12, .16], [5.8, 4.33, -5.97], steel, false);
-  addBox(room, [3.35, .12, .16], [5.8, 2.77, -5.97], steel, false);
-  addBox(room, [.12, 1.68, .16], [4.13, 3.55, -5.97], steel, false);
-  addBox(room, [.12, 1.68, .16], [7.47, 3.55, -5.97], steel, false);
-  addBox(room, [.08, 1.45, .12], [5.8, 3.55, -5.95], steel, false);
-
-  const pipeMaterial = mat(0x785935, .46, .72);
-  addCylinder(room, .07, 18, [0, 5.62, -5.92], pipeMaterial, [0, 0, Math.PI / 2]);
-  addCylinder(room, .055, 18, [0, 5.36, -5.92], steel, [0, 0, Math.PI / 2]);
-  [-7.8, 7.8].forEach((x) => addCylinder(room, .07, 4.8, [x, 3.4, -5.92], pipeMaterial));
-
-  const toolChest = new THREE.Group();
-  addBox(toolChest, [1.35, 1.35, .62], [0, .68, 0], red);
-  for (let y = .25; y < 1.25; y += .22) {
-    addBox(toolChest, [1.15, .035, .04], [0, y, .33], steel, false);
-    addBox(toolChest, [.28, .025, .025], [0, y - .07, .36], steel, false);
-  }
-  toolChest.position.set(-8.6, 0, -4.9);
-  room.add(toolChest);
-
-  const tireStack = new THREE.Group();
-  for (let y = .15; y < .85; y += .27) {
-    const tire = new THREE.Mesh(new THREE.TorusGeometry(.43, .14, 12, 28), rubber);
-    tire.rotation.x = Math.PI / 2;
-    tire.position.y = y;
-    tire.castShadow = true;
-    tireStack.add(tire);
-  }
-  tireStack.position.set(8.45, 0, -4.85);
-  room.add(tireStack);
-
-  const lift = new THREE.Group();
-  [-1.15, 1.15].forEach((x) => {
-    addBox(lift, [.28, 4.4, .36], [x, 2.2, 0], painted);
-    addBox(lift, [.7, .14, 1.1], [x * .62, .38, .24], steel);
-  });
-  addBox(lift, [2.6, .28, .42], [0, 4.12, 0], painted);
-  lift.position.set(6.9, 0, 3.5);
-  lift.rotation.y = -.08;
-  room.add(lift);
-
-  const stripeMaterial = new THREE.MeshBasicMaterial({ color: 0xc49136, transparent: true, opacity: .58 });
-  [-6.5, -4.32, -2.16, 0, 2.16, 4.32, 6.5].forEach((x) => addBox(room, [.055, .018, 8.4], [x, .025, -1.5], stripeMaterial, false));
-}
-
-function addWorkbench(scene: THREE.Scene) {
-  const bench = new THREE.Group();
-  addBox(bench, [4.8, .25, 1.45], [0, 1.08, 2.15], mat(0x6b5131, .83, .04));
-  [-2.08, 2.08].forEach((x) => addBox(bench, [.23, 1.08, .23], [x, .54, 2.15], mat(0x2a312e, .52, .72)));
-  [-1.28, 0, 1.28].forEach((x) => {
-    const monitor = addBox(bench, [1.08, .72, .1], [x, 1.75, 2.02], mat(0x222a27, .42, .62));
-    monitor.rotation.x = -.08;
-    const screen = new THREE.Mesh(
-      new THREE.PlaneGeometry(.91, .55),
-      new THREE.MeshBasicMaterial({ color: x === 0 ? 0x28583e : 0x17352e }),
-    );
-    screen.position.set(x, 1.75, 1.962);
-    screen.rotation.y = Math.PI;
-    bench.add(screen);
-  });
-  addBox(bench, [2.1, .08, .5], [0, 1.19, 1.66], mat(0x121715, .62, .28));
-  scene.add(bench);
-}
-
-function dampAngle(current: number, target: number, lambda: number, delta: number) {
-  const difference = Math.atan2(Math.sin(target - current), Math.cos(target - current));
-  return current + difference * (1 - Math.exp(-lambda * delta));
-}
-
-export default function GarageScene({ services, selectedName, onSelect, onOtisClick, otisSpeaking }: Props) {
-  const mountRef = useRef<HTMLDivElement>(null);
-  const focusRef = useRef(selectedName);
-  const onSelectRef = useRef(onSelect);
-  const onOtisClickRef = useRef(onOtisClick);
-  const otisSpeakingRef = useRef(otisSpeaking);
-  const modeRef = useRef<"overview" | "walk">("overview");
-  const [mode, setMode] = useState<"overview" | "walk">("overview");
-
-  useEffect(() => { focusRef.current = selectedName; }, [selectedName]);
-  useEffect(() => { onSelectRef.current = onSelect; }, [onSelect]);
-  useEffect(() => { onOtisClickRef.current = onOtisClick; }, [onOtisClick]);
-  useEffect(() => { otisSpeakingRef.current = otisSpeaking; }, [otisSpeaking]);
-  useEffect(() => { modeRef.current = mode; }, [mode]);
+function CameraController({ preset }: { preset: CameraPreset }) {
+  const { camera } = useThree();
+  const controls = useRef<THREE.EventDispatcher & { target: THREE.Vector3; update: () => void }>(null);
+  const goalPosition = useRef(new THREE.Vector3(...PRESETS.overview.position));
+  const goalTarget = useRef(new THREE.Vector3(...PRESETS.overview.target));
+  const moving = useRef(false);
 
   useEffect(() => {
-    const mount = mountRef.current;
-    if (!mount) return;
+    const next = PRESETS[preset];
+    goalPosition.current.set(...next.position);
+    goalTarget.current.set(...next.target);
+    moving.current = true;
+  }, [preset]);
 
-    const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0x080c0b);
-    scene.fog = new THREE.FogExp2(0x09100e, .026);
-
-    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: "high-performance" });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.55));
-    renderer.setSize(mount.clientWidth, mount.clientHeight);
-    renderer.outputColorSpace = THREE.SRGBColorSpace;
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.08;
-    renderer.shadowMap.enabled = true;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    renderer.domElement.setAttribute("aria-label", "Interactive three dimensional service garage");
-    renderer.domElement.tabIndex = 0;
-    mount.appendChild(renderer.domElement);
-
-    const camera = new THREE.PerspectiveCamera(44, mount.clientWidth / mount.clientHeight, .1, 80);
-    camera.position.set(0, 5.65, 12.8);
-    const cameraTarget = new THREE.Vector3(0, 1.55, -1.7);
-    const desiredCamera = camera.position.clone();
-    const desiredTarget = cameraTarget.clone();
-    const cameraGoal = new THREE.Vector3();
-    const orbitOffset = new THREE.Vector3();
-    const scaleGoal = new THREE.Vector3(1, 1, 1);
-
-    scene.add(new THREE.HemisphereLight(0xa9cbbb, 0x0b0d0c, 1.55));
-    const key = new THREE.DirectionalLight(0xe9f2df, 3.3);
-    key.position.set(-4.5, 9.5, 6);
-    key.castShadow = true;
-    key.shadow.mapSize.set(1536, 1536);
-    key.shadow.camera.left = -11;
-    key.shadow.camera.right = 11;
-    key.shadow.camera.top = 9;
-    key.shadow.camera.bottom = -7;
-    key.shadow.bias = -.00035;
-    scene.add(key);
-    const workLight = new THREE.PointLight(0xe6a04a, 18, 17, 2);
-    workLight.position.set(0, 4.4, 3.4);
-    scene.add(workLight);
-    const coolFill = new THREE.PointLight(0x72a99f, 9, 15, 2);
-    coolFill.position.set(-6.4, 3.8, -1.5);
-    scene.add(coolFill);
-
-    const room = new THREE.Group();
-    scene.add(room);
-    addGarageDetails(room);
-    for (let x = -6.8; x <= 6.8; x += 4.5) {
-      const fixture = addBox(room, [2.15, .08, .28], [x, 6.13, -.8], new THREE.MeshBasicMaterial({ color: 0xdce8dc }), false);
-      const light = new THREE.PointLight(0xbad9c8, 2.1, 6.2, 2);
-      light.position.copy(fixture.position).setY(5.85);
-      room.add(light);
+  useFrame((_, delta) => {
+    if (!controls.current || !moving.current) return;
+    const amount = 1 - Math.exp(-delta * 4.2);
+    camera.position.lerp(goalPosition.current, amount);
+    controls.current.target.lerp(goalTarget.current, amount);
+    controls.current.update();
+    if (
+      camera.position.distanceTo(goalPosition.current) < 0.02 &&
+      controls.current.target.distanceTo(goalTarget.current) < 0.02
+    ) {
+      moving.current = false;
     }
+  });
 
-    const machineGroups = new Map<string, THREE.Group>();
-    services.slice(0, 6).forEach((service, index) => {
-      const machine = createMachine(service, index);
-      machineGroups.set(service.name, machine);
-      scene.add(machine);
+  return (
+    <OrbitControls
+      ref={controls}
+      makeDefault
+      enableDamping
+      dampingFactor={0.06}
+      minPolarAngle={0.25}
+      maxPolarAngle={Math.PI / 2.05}
+      minDistance={3}
+      maxDistance={16}
+      target={[0, 1.1, 0]}
+    />
+  );
+}
+
+function GarageShell() {
+  const joists = useMemo(() => Array.from({ length: 8 }, (_, index) => -3.4 + index * 0.98), []);
+  return (
+    <group>
+      <mesh rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
+        <planeGeometry args={[9, 8]} />
+        <meshStandardMaterial color="#34383a" roughness={0.96} />
+      </mesh>
+      <mesh position={[0, 2.25, -3.95]} receiveShadow>
+        <boxGeometry args={[9, 4.5, 0.15]} />
+        <meshStandardMaterial color="#3d4542" roughness={0.9} />
+      </mesh>
+      <mesh position={[-4.45, 2.25, 0]} receiveShadow>
+        <boxGeometry args={[0.15, 4.5, 8]} />
+        <meshStandardMaterial color="#444a47" roughness={0.9} />
+      </mesh>
+      <mesh position={[4.45, 2.25, 0]} receiveShadow>
+        <boxGeometry args={[0.15, 4.5, 8]} />
+        <meshStandardMaterial color="#444a47" roughness={0.9} />
+      </mesh>
+      <mesh position={[0, 4.48, 0]} receiveShadow>
+        <boxGeometry args={[9.2, 0.08, 8.2]} />
+        <meshStandardMaterial color="#292e31" roughness={0.9} />
+      </mesh>
+      {joists.map((z) => (
+        <mesh key={z} position={[0, 4.3, z]} castShadow>
+          <boxGeometry args={[8.7, 0.16, 0.12]} />
+          <meshStandardMaterial color="#443a2d" roughness={0.9} />
+        </mesh>
+      ))}
+      {[-2.2, 0, 2.2].map((z) => (
+        <group key={z} position={[0, 4.2, z]}>
+          <mesh><boxGeometry args={[3.2, 0.07, 0.3]} /><meshStandardMaterial color="#32373b" metalness={0.4} /></mesh>
+          <mesh position={[0, -0.05, 0]}>
+            <boxGeometry args={[3, 0.03, 0.18]} />
+            <meshStandardMaterial color="#fff4dc" emissive="#f7e5b8" emissiveIntensity={1.1} />
+          </mesh>
+        </group>
+      ))}
+      <group position={[0, 1.55, 3.92]}>
+        {Array.from({ length: 5 }, (_, index) => (
+          <mesh key={index} position={[0, index * 0.42, 0]} castShadow>
+            <boxGeometry args={[8.45, 0.39, 0.1]} />
+            <meshStandardMaterial color={index % 2 === 0 ? '#777e77' : '#6c736c'} metalness={0.35} roughness={0.58} />
+          </mesh>
+        ))}
+      </group>
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.01, 5.15]} receiveShadow>
+        <planeGeometry args={[11, 2.4]} />
+        <meshStandardMaterial color="#272c2f" roughness={0.98} />
+      </mesh>
+    </group>
+  );
+}
+
+function FloorMarkings() {
+  return (
+    <group position={[0, 0.012, 0]}>
+      {[-2.7, 2.7].map((x) => (
+        <mesh key={x} rotation={[-Math.PI / 2, 0, 0]} position={[x, 0, 1.45]}>
+          <planeGeometry args={[0.08, 4.5]} />
+          <meshStandardMaterial color="#d4a83f" emissive="#5f4616" emissiveIntensity={0.15} />
+        </mesh>
+      ))}
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0, 3.35]}>
+        <planeGeometry args={[5.5, 0.08]} />
+        <meshStandardMaterial color="#d4a83f" />
+      </mesh>
+    </group>
+  );
+}
+
+function BlinkLights({ environment, onlineCount }: SceneStatusProps) {
+  const group = useRef<THREE.Group>(null);
+  const lightCount = Math.max(6, Math.min(18, onlineCount || 6));
+  const phases = useMemo(() => Array.from({ length: lightCount }, (_, index) => ({ speed: 1 + (index % 5) * 0.45, offset: index * 0.73 })), [lightCount]);
+  const baseColor = environment === 'live' ? '#4ade80' : environment === 'preview' ? '#fbbf24' : '#ef4444';
+
+  useFrame(({ clock }) => {
+    if (!group.current) return;
+    group.current.children.forEach((child, index) => {
+      const material = (child as THREE.Mesh).material as THREE.MeshStandardMaterial;
+      const phase = phases[index];
+      material.emissiveIntensity = 0.3 + 0.8 * (0.5 + 0.5 * Math.sin(clock.elapsedTime * phase.speed + phase.offset));
     });
+  });
 
-    addWorkbench(scene);
-    const otis = buildOtis();
-    scene.add(otis.group);
-    const otisPath = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(4.25, .86, 1.2),
-      new THREE.Vector3(1.7, .86, .75),
-      new THREE.Vector3(-1.7, .86, 1.05),
-      new THREE.Vector3(-4.5, .86, .25),
-      new THREE.Vector3(-2.6, .86, 2.65),
-      new THREE.Vector3(1.6, .86, 2.7),
-      new THREE.Vector3(4.25, .86, 1.2),
-    ], true, "catmullrom", .55);
-    const otisPosition = new THREE.Vector3();
-    const otisTangent = new THREE.Vector3();
-    let otisProgress = .015;
+  return (
+    <group ref={group}>
+      {Array.from({ length: lightCount }, (_, index) => {
+        const row = Math.floor(index / 3);
+        const column = index % 3;
+        return (
+          <mesh key={index} position={[0.22 + column * 0.08, 0.28 + row * 0.24, 0.33]}>
+            <boxGeometry args={[0.04, 0.03, 0.02]} />
+            <meshStandardMaterial color={baseColor} emissive={baseColor} emissiveIntensity={0.8} />
+          </mesh>
+        );
+      })}
+    </group>
+  );
+}
 
-    const dustCount = 170;
-    const dustPositions = new Float32Array(dustCount * 3);
-    for (let i = 0; i < dustCount; i += 1) {
-      dustPositions[i * 3] = (Math.random() - .5) * 19;
-      dustPositions[i * 3 + 1] = Math.random() * 6;
-      dustPositions[i * 3 + 2] = (Math.random() - .35) * 15;
+function ServerRack({ position, rotation, environment, onlineCount }: GroupProps & SceneStatusProps) {
+  return (
+    <group position={position} rotation={rotation}>
+      {[-0.35, 0.35].map((x) => (
+        <mesh key={x} position={[x, 1.05, 0]} castShadow><boxGeometry args={[0.06, 2.1, 0.7]} /><meshStandardMaterial color="#171a1d" metalness={0.65} roughness={0.35} /></mesh>
+      ))}
+      <mesh position={[0, 1.05, -0.32]} castShadow><boxGeometry args={[0.7, 2, 0.04]} /><meshStandardMaterial color="#0d1012" /></mesh>
+      {Array.from({ length: 8 }, (_, index) => (
+        <group key={index} position={[0, 0.28 + index * 0.24, 0]}>
+          <mesh castShadow><boxGeometry args={[0.68, 0.2, 0.62]} /><meshStandardMaterial color={index < 6 ? (index % 2 ? '#252b30' : '#1d2328') : '#13171a'} metalness={0.45} roughness={0.4} /></mesh>
+          {index < 6 && [-0.05, 0, 0.05].map((y) => <mesh key={y} position={[0, y, 0.315]}><boxGeometry args={[0.54, 0.014, 0.01]} /><meshStandardMaterial color="#080a0c" /></mesh>)}
+        </group>
+      ))}
+      <BlinkLights environment={environment} onlineCount={onlineCount} />
+      <mesh position={[0, 0.02, 0]} receiveShadow><boxGeometry args={[0.95, 0.04, 0.9]} /><meshStandardMaterial color="#252a2e" roughness={0.9} /></mesh>
+    </group>
+  );
+}
+
+function Workbench({ position }: GroupProps) {
+  return (
+    <group position={position}>
+      {[-1.05, 1.05].flatMap((x) => [-0.38, 0.38].map((z) => (
+        <mesh key={`${x}-${z}`} position={[x, 0.45, z]} castShadow><boxGeometry args={[0.08, 0.9, 0.08]} /><meshStandardMaterial color="#292e32" metalness={0.5} /></mesh>
+      )))}
+      <mesh position={[0, 0.92, 0]} castShadow receiveShadow><boxGeometry args={[2.3, 0.08, 0.9]} /><meshStandardMaterial color="#6b5640" roughness={0.85} /></mesh>
+      <mesh position={[0, 1.35, -0.4]} castShadow><boxGeometry args={[2.2, 0.75, 0.06]} /><meshStandardMaterial color="#4b514c" roughness={0.75} /></mesh>
+      <group position={[0.55, 1.35, -0.28]}>
+        <mesh castShadow><boxGeometry args={[0.72, 0.48, 0.04]} /><meshStandardMaterial color="#171b1f" metalness={0.4} /></mesh>
+        <mesh position={[0, 0, 0.025]}><boxGeometry args={[0.64, 0.4, 0.01]} /><meshStandardMaterial color="#0c2118" emissive="#1a8a5b" emissiveIntensity={0.75} /></mesh>
+        {[-0.1, 0, 0.1].map((y, index) => <mesh key={y} position={[-0.08, y, 0.032]}><boxGeometry args={[0.38 - index * 0.06, 0.035, 0.005]} /><meshStandardMaterial color="#5fd4a0" emissive="#5fd4a0" emissiveIntensity={0.9} /></mesh>)}
+      </group>
+      <mesh position={[-0.55, 0.99, 0.06]} castShadow><boxGeometry args={[0.62, 0.025, 0.36]} /><meshStandardMaterial color="#20252a" metalness={0.35} /></mesh>
+      <mesh position={[-0.98, 1.02, 0.2]} castShadow><cylinderGeometry args={[0.055, 0.05, 0.11, 16]} /><meshStandardMaterial color="#8b4518" /></mesh>
+    </group>
+  );
+}
+
+function ShelvingUnit({ position, rotation }: GroupProps) {
+  const shelves = [0.35, 0.95, 1.55, 2.15];
+  return (
+    <group position={position} rotation={rotation}>
+      {[-0.55, 0.55].flatMap((x) => [-0.22, 0.22].map((z) => <mesh key={`${x}-${z}`} position={[x, 1.15, z]} castShadow><boxGeometry args={[0.06, 2.3, 0.06]} /><meshStandardMaterial color="#3a4045" metalness={0.55} /></mesh>))}
+      {shelves.map((y, shelfIndex) => (
+        <group key={y}>
+          <mesh position={[0, y, 0]} castShadow><boxGeometry args={[1.15, 0.05, 0.5]} /><meshStandardMaterial color="#4a4035" roughness={0.9} /></mesh>
+          {[-0.32, 0.05, 0.35].map((x, boxIndex) => <mesh key={x} position={[x, y + 0.18, 0]} castShadow><boxGeometry args={[0.28, 0.3, 0.32]} /><meshStandardMaterial color={['#8b5a2b', '#53675b', '#59636c'][(shelfIndex + boxIndex) % 3]} roughness={0.85} /></mesh>)}
+        </group>
+      ))}
+    </group>
+  );
+}
+
+function ToolChest() {
+  return (
+    <group position={[1.15, 0, -2.35]}>
+      <mesh position={[0, 0.5, 0]} castShadow><boxGeometry args={[0.7, 1, 0.5]} /><meshStandardMaterial color="#c45c1a" roughness={0.55} metalness={0.25} /></mesh>
+      {[0.2, 0.36, 0.55, 0.78].map((y) => <group key={y}><mesh position={[0, y, 0.255]}><boxGeometry args={[0.62, 0.13, 0.02]} /><meshStandardMaterial color="#a84d14" /></mesh><mesh position={[0, y, 0.28]}><boxGeometry args={[0.22, 0.03, 0.03]} /><meshStandardMaterial color="#292e32" metalness={0.7} /></mesh></group>)}
+    </group>
+  );
+}
+
+function Pegboard() {
+  return (
+    <group position={[4.35, 1.85, -1.1]} rotation={[0, -Math.PI / 2, 0]}>
+      <mesh castShadow><boxGeometry args={[1.6, 1.1, 0.04]} /><meshStandardMaterial color="#8b4518" roughness={0.85} /></mesh>
+      {Array.from({ length: 6 }, (_, row) => Array.from({ length: 10 }, (_, column) => <mesh key={`${row}-${column}`} position={[-0.7 + column * 0.15, -0.4 + row * 0.16, 0.025]}><circleGeometry args={[0.015, 8]} /><meshStandardMaterial color="#332317" /></mesh>))}
+      <mesh position={[-0.45, 0.05, 0.08]} rotation={[0, 0, 0.15]}><boxGeometry args={[0.04, 0.45, 0.04]} /><meshStandardMaterial color="#5c4030" /></mesh>
+      <mesh position={[0.1, 0.05, 0.08]} rotation={[0, 0, -0.3]}><boxGeometry args={[0.05, 0.4, 0.03]} /><meshStandardMaterial color="#858b91" metalness={0.75} /></mesh>
+    </group>
+  );
+}
+
+function OtisForeman({ speaking, onClick }: { speaking: boolean; onClick: () => void }) {
+  const group = useRef<THREE.Group>(null);
+  const head = useRef<THREE.Group>(null);
+  const rightArm = useRef<THREE.Group>(null);
+  const [hovered, setHovered] = useState(false);
+
+  useFrame(({ clock }) => {
+    const time = clock.elapsedTime;
+    if (group.current) {
+      group.current.position.y = 0.02 + Math.sin(time * 1.5) * 0.015;
     }
-    const dustGeometry = new THREE.BufferGeometry();
-    dustGeometry.setAttribute("position", new THREE.BufferAttribute(dustPositions, 3));
-    const dust = new THREE.Points(dustGeometry, new THREE.PointsMaterial({ color: 0xd2c59e, size: .018, transparent: true, opacity: .22, depthWrite: false }));
-    scene.add(dust);
-
-    const raycaster = new THREE.Raycaster();
-    const pointer = new THREE.Vector2();
-    let dragging = false;
-    let moved = false;
-    let startX = 0;
-    let startY = 0;
-    let orbitX = 0;
-    let orbitY = 0;
-    let targetOrbitX = 0;
-    let targetOrbitY = 0;
-    let zoom = 0;
-    let targetZoom = 0;
-    let pointerParallaxX = 0;
-    let pointerParallaxY = 0;
-    let targetParallaxX = 0;
-    let targetParallaxY = 0;
-
-    function focusMachine(name: string) {
-      const machine = machineGroups.get(name);
-      if (!machine) {
-        desiredCamera.set(0, 5.65, 12.8);
-        desiredTarget.set(0, 1.55, -1.7);
-        return;
-      }
-      desiredTarget.set(machine.position.x * .84, 1.58, machine.position.z + .1);
-      desiredCamera.set(machine.position.x * .28, 4.75, 9.8);
+    if (head.current) {
+      head.current.rotation.y = Math.sin(time * 0.65) * 0.08;
+      head.current.rotation.x = speaking ? Math.sin(time * 7) * 0.025 : 0;
     }
-
-    function onPointerDown(event: PointerEvent) {
-      dragging = true;
-      moved = false;
-      startX = event.clientX;
-      startY = event.clientY;
-      renderer.domElement.setPointerCapture(event.pointerId);
+    if (rightArm.current) {
+      rightArm.current.rotation.z = speaking
+        ? -0.35 + Math.sin(time * 4.5) * 0.22
+        : -0.18 + Math.sin(time * 1.2) * 0.035;
     }
+  });
 
-    function onPointerMove(event: PointerEvent) {
-      const rect = renderer.domElement.getBoundingClientRect();
-      targetParallaxX = ((event.clientX - rect.left) / rect.width - .5) * .32;
-      targetParallaxY = ((event.clientY - rect.top) / rect.height - .5) * .18;
-      if (!dragging) return;
-      const dx = event.clientX - startX;
-      const dy = event.clientY - startY;
-      if (Math.abs(dx) + Math.abs(dy) > 5) moved = true;
-      if (modeRef.current === "walk") {
-        targetOrbitX = THREE.MathUtils.clamp(targetOrbitX + dx * .0032, -.82, .82);
-        targetOrbitY = THREE.MathUtils.clamp(targetOrbitY + dy * .0021, -.32, .32);
-      }
-      startX = event.clientX;
-      startY = event.clientY;
-    }
+  const accent = speaking ? '#5ee7b5' : hovered ? '#7cf7c9' : '#42c996';
 
-    function onPointerLeave() {
-      targetParallaxX = 0;
-      targetParallaxY = 0;
-    }
+  return (
+    <group
+      ref={group}
+      position={[1.45, 0.02, -1.25]}
+      rotation={[0, -0.38, 0]}
+      onClick={(event) => {
+        event.stopPropagation();
+        onClick();
+      }}
+      onPointerOver={(event) => {
+        event.stopPropagation();
+        setHovered(true);
+        document.body.style.cursor = 'pointer';
+      }}
+      onPointerOut={() => {
+        setHovered(false);
+        document.body.style.cursor = 'default';
+      }}
+    >
+      <mesh position={[0, 0.06, 0]} receiveShadow>
+        <cylinderGeometry args={[0.33, 0.42, 0.05, 24]} />
+        <meshStandardMaterial color="#171d20" roughness={0.9} />
+      </mesh>
 
-    function onPointerUp(event: PointerEvent) {
-      dragging = false;
-      if (renderer.domElement.hasPointerCapture(event.pointerId)) renderer.domElement.releasePointerCapture(event.pointerId);
-      if (moved) return;
-      const rect = renderer.domElement.getBoundingClientRect();
-      pointer.set(((event.clientX - rect.left) / rect.width) * 2 - 1, -((event.clientY - rect.top) / rect.height) * 2 + 1);
-      raycaster.setFromCamera(pointer, camera);
-      const hit = raycaster.intersectObjects([...Array.from(machineGroups.values()), otis.group], true)
-        .find((item) => item.object.userData.serviceName || item.object.userData.kind === "otis");
-      if (hit?.object.userData.kind === "otis") onOtisClickRef.current();
-      else if (hit?.object.userData.serviceName) onSelectRef.current(hit.object.userData.serviceName);
-    }
+      <group position={[0, 0.88, 0]}>
+        <mesh castShadow>
+          <capsuleGeometry args={[0.24, 0.68, 8, 16]} />
+          <meshStandardMaterial color="#4d7894" roughness={0.72} />
+        </mesh>
+        <mesh position={[0, 0.03, 0.22]} castShadow>
+          <boxGeometry args={[0.29, 0.3, 0.05]} />
+          <meshStandardMaterial color="#3d6680" roughness={0.72} />
+        </mesh>
+        <mesh position={[-0.12, 0.2, 0.2]} rotation={[0, 0, -0.18]} castShadow>
+          <boxGeometry args={[0.055, 0.34, 0.03]} />
+          <meshStandardMaterial color="#3d6680" roughness={0.72} />
+        </mesh>
+        <mesh position={[0.12, 0.2, 0.2]} rotation={[0, 0, 0.18]} castShadow>
+          <boxGeometry args={[0.055, 0.34, 0.03]} />
+          <meshStandardMaterial color="#3d6680" roughness={0.72} />
+        </mesh>
+        <mesh position={[0.15, 0.08, 0.255]}>
+          <circleGeometry args={[0.045, 20]} />
+          <meshStandardMaterial color={accent} emissive={accent} emissiveIntensity={1.2} />
+        </mesh>
+        <group position={[0, -0.33, 0.02]}>
+          <mesh castShadow>
+            <boxGeometry args={[0.55, 0.09, 0.32]} />
+            <meshStandardMaterial color="#3a2a1c" roughness={0.88} />
+          </mesh>
+          <mesh position={[-0.18, -0.08, 0.08]} castShadow>
+            <boxGeometry args={[0.16, 0.18, 0.12]} />
+            <meshStandardMaterial color="#6b4426" roughness={0.9} />
+          </mesh>
+          <mesh position={[0.18, -0.06, 0.07]} rotation={[0, 0, -0.18]} castShadow>
+            <boxGeometry args={[0.05, 0.24, 0.05]} />
+            <meshStandardMaterial color="#9aa3a6" metalness={0.65} roughness={0.35} />
+          </mesh>
+          <mesh position={[0.24, -0.15, 0.07]} rotation={[0, 0, 0.35]} castShadow>
+            <torusGeometry args={[0.065, 0.014, 8, 18, Math.PI]} />
+            <meshStandardMaterial color="#9aa3a6" metalness={0.65} roughness={0.35} />
+          </mesh>
+        </group>
+      </group>
 
-    function onWheel(event: WheelEvent) {
-      event.preventDefault();
-      targetZoom = THREE.MathUtils.clamp(targetZoom + event.deltaY * .0022, -1.15, 2.25);
-    }
+      <group ref={head} position={[0, 1.62, 0.02]}>
+        <mesh castShadow>
+          <sphereGeometry args={[0.25, 24, 18]} />
+          <meshStandardMaterial color="#b9c5c8" metalness={0.45} roughness={0.36} />
+        </mesh>
+        <mesh position={[0, 0.025, 0.225]} castShadow>
+          <boxGeometry args={[0.245, 0.045, 0.025]} />
+          <meshStandardMaterial color="#26373d" metalness={0.35} roughness={0.45} />
+        </mesh>
+        {[-0.07, 0.07].map((x) => (
+          <mesh key={x} position={[x, 0.025, 0.242]}>
+            <circleGeometry args={[0.041, 18]} />
+            <meshStandardMaterial color="#91d7ef" emissive="#2f6f87" emissiveIntensity={0.42} transparent opacity={0.92} />
+          </mesh>
+        ))}
+        <mesh position={[0, 0.025, 0.244]}>
+          <boxGeometry args={[0.03, 0.012, 0.012]} />
+          <meshStandardMaterial color="#26373d" metalness={0.35} roughness={0.45} />
+        </mesh>
+        <mesh position={[-0.04, -0.072, 0.247]} rotation={[0, 0, Math.PI / 2 + 0.22]} castShadow>
+          <capsuleGeometry args={[0.016, 0.055, 5, 10]} />
+          <meshStandardMaterial color="#5b3822" roughness={0.95} />
+        </mesh>
+        <mesh position={[0.04, -0.072, 0.247]} rotation={[0, 0, Math.PI / 2 - 0.22]} castShadow>
+          <capsuleGeometry args={[0.016, 0.055, 5, 10]} />
+          <meshStandardMaterial color="#5b3822" roughness={0.95} />
+        </mesh>
+        <mesh position={[0, -0.125, 0.237]}>
+          <boxGeometry args={[0.09, 0.018, 0.018]} />
+          <meshStandardMaterial color={speaking ? accent : '#6f7f85'} emissive={speaking ? accent : '#000000'} emissiveIntensity={speaking ? 0.9 : 0} />
+        </mesh>
+        <mesh position={[0, 0.205, 0]} scale={[1, 0.55, 1]} castShadow>
+          <sphereGeometry args={[0.31, 24, 14, 0, Math.PI * 2, 0, Math.PI / 2]} />
+          <meshStandardMaterial color="#d79227" roughness={0.62} />
+        </mesh>
+        <mesh position={[0, 0.18, 0.14]} castShadow>
+          <boxGeometry args={[0.46, 0.045, 0.24]} />
+          <meshStandardMaterial color="#e2a23a" roughness={0.58} />
+        </mesh>
+        <mesh position={[0, 0.31, 0]} castShadow>
+          <boxGeometry args={[0.035, 0.13, 0.22]} />
+          <meshStandardMaterial color="#c47a17" roughness={0.65} />
+        </mesh>
+      </group>
 
-    function onKeyDown(event: KeyboardEvent) {
-      if (event.key === "ArrowLeft") targetOrbitX = THREE.MathUtils.clamp(targetOrbitX - .1, -.82, .82);
-      if (event.key === "ArrowRight") targetOrbitX = THREE.MathUtils.clamp(targetOrbitX + .1, -.82, .82);
-      if (event.key === "ArrowUp") targetOrbitY = THREE.MathUtils.clamp(targetOrbitY - .08, -.32, .32);
-      if (event.key === "ArrowDown") targetOrbitY = THREE.MathUtils.clamp(targetOrbitY + .08, -.32, .32);
-    }
+      <group position={[-0.31, 1.08, 0]} rotation={[0, 0, 0.2]}>
+        <mesh position={[0, -0.27, 0]} castShadow>
+          <capsuleGeometry args={[0.075, 0.45, 6, 12]} />
+          <meshStandardMaterial color="#36474d" roughness={0.65} />
+        </mesh>
+      </group>
+      <group ref={rightArm} position={[0.31, 1.08, 0]} rotation={[0, 0, -0.18]}>
+        <mesh position={[0, -0.27, 0]} castShadow>
+          <capsuleGeometry args={[0.075, 0.45, 6, 12]} />
+          <meshStandardMaterial color="#36474d" roughness={0.65} />
+        </mesh>
+      </group>
 
-    renderer.domElement.addEventListener("pointerdown", onPointerDown);
-    renderer.domElement.addEventListener("pointermove", onPointerMove);
-    renderer.domElement.addEventListener("pointerleave", onPointerLeave);
-    renderer.domElement.addEventListener("pointerup", onPointerUp);
-    renderer.domElement.addEventListener("wheel", onWheel, { passive: false });
-    renderer.domElement.addEventListener("keydown", onKeyDown);
+      {[-0.14, 0.14].map((x) => (
+        <group key={x} position={[x, 0.42, 0]}>
+          <mesh position={[0, -0.23, 0]} castShadow>
+            <capsuleGeometry args={[0.085, 0.42, 6, 12]} />
+            <meshStandardMaterial color="#1e292e" roughness={0.7} />
+          </mesh>
+          <mesh position={[0, -0.5, 0.08]} castShadow>
+            <boxGeometry args={[0.18, 0.09, 0.34]} />
+            <meshStandardMaterial color="#11181b" roughness={0.8} />
+          </mesh>
+        </group>
+      ))}
 
-    let animationId = 0;
-    let previousFocus = "";
-    let isVisible = true;
-    const clock = new THREE.Clock();
+      <mesh position={[0, 2.12, 0]}>
+        <circleGeometry args={[0.055, 20]} />
+        <meshStandardMaterial color={accent} emissive={accent} emissiveIntensity={speaking ? 2.2 : 1.2} />
+      </mesh>
+    </group>
+  );
+}
 
-    function animate() {
-      const delta = Math.min(clock.getDelta(), .05);
-      const elapsed = clock.elapsedTime;
-      if (!isVisible) {
-        animationId = requestAnimationFrame(animate);
-        return;
-      }
+function SceneLighting() {
+  return (
+    <>
+      <ambientLight intensity={0.48} color="#b7cad4" />
+      <hemisphereLight args={['#9fc0d6', '#2a2119', 0.72]} />
+      <spotLight position={[0, 4.4, 0]} angle={0.95} penumbra={0.6} intensity={68} color="#fff2d8" castShadow shadow-mapSize-width={2048} shadow-mapSize-height={2048} shadow-bias={-0.0002} />
+      <directionalLight position={[0.5, 4.5, 9]} intensity={1.15} color="#a9d2ee" />
+      <pointLight position={[-3.2, 1.8, -1.1]} intensity={5.5} distance={7} color="#4fd1a5" />
+      <pointLight position={[2.6, 2.2, -2]} intensity={6} distance={6} color="#ffd9a0" />
+      <pointLight position={[0, 2.8, 3.6]} intensity={4.5} distance={9} color="#b9d8ee" />
+    </>
+  );
+}
 
-      if (focusRef.current !== previousFocus) {
-        focusMachine(focusRef.current);
-        previousFocus = focusRef.current;
-      }
+function GarageWorld({ environment, onlineCount, preset, onRackClick, onBenchClick, onOtisClick, otisSpeaking }: SceneStatusProps & { preset: CameraPreset; onRackClick: () => void; onBenchClick: () => void; onOtisClick: () => void; otisSpeaking: boolean }) {
+  return (
+    <>
+      <SceneLighting />
+      <CameraController preset={preset} />
+      <Suspense fallback={null}>
+        <GarageShell />
+        <FloorMarkings />
+        <group onClick={onBenchClick}>
+          <Workbench position={[2.6, 0, -2.15]} />
+        </group>
+        <group onClick={onRackClick}>
+          <ServerRack position={[-3.45, 0, -1.15]} rotation={[0, Math.PI / 2, 0]} environment={environment} onlineCount={onlineCount} />
+        </group>
+        <OtisForeman speaking={otisSpeaking} onClick={onOtisClick} />
+        <ShelvingUnit position={[-3.55, 0, 2.35]} />
+        <ShelvingUnit position={[3.55, 0, 1.6]} rotation={[0, Math.PI, 0]} />
+        <ToolChest />
+        <Pegboard />
+        <ContactShadows position={[0, 0.01, 0]} opacity={0.45} scale={16} blur={2.4} far={8} color="#000000" />
+      </Suspense>
+    </>
+  );
+}
 
-      const smoothCamera = 1 - Math.exp(-4.8 * delta);
-      const smoothTarget = 1 - Math.exp(-6.2 * delta);
-      orbitX += (targetOrbitX - orbitX) * (1 - Math.exp(-8 * delta));
-      orbitY += (targetOrbitY - orbitY) * (1 - Math.exp(-8 * delta));
-      zoom += (targetZoom - zoom) * (1 - Math.exp(-7 * delta));
-      pointerParallaxX += (targetParallaxX - pointerParallaxX) * (1 - Math.exp(-3.5 * delta));
-      pointerParallaxY += (targetParallaxY - pointerParallaxY) * (1 - Math.exp(-3.5 * delta));
+export default function GarageScene({ services, selectedName, onSelect, onOtisClick, otisSpeaking }: GarageSceneProps) {
+  const [preset, setPreset] = useState<CameraPreset>('overview');
+  const environment: EnvironmentState = services.some((service) => service.source === 'live')
+    ? 'live'
+    : services.some((service) => service.source === 'preview')
+      ? 'preview'
+      : 'unavailable';
+  const onlineCount = services.filter((service) => service.health.status === 'healthy').length;
+  const selectedService = services.find((service) => service.name === selectedName) ?? services[0];
+  const presets: Array<{ id: CameraPreset; label: string }> = [
+    { id: 'overview', label: 'Overview' },
+    { id: 'rack', label: 'Server Rack' },
+    { id: 'otis', label: 'Otis' },
+  ];
 
-      if (modeRef.current === "walk") {
-        orbitOffset.set(Math.sin(orbitX) * 4.2, orbitY * 3.1, (1 - Math.cos(orbitX)) * 2.5 + zoom);
-      } else {
-        orbitOffset.set(pointerParallaxX, -pointerParallaxY, zoom * .45);
-      }
-      cameraGoal.copy(desiredCamera).add(orbitOffset);
-      camera.position.lerp(cameraGoal, smoothCamera);
-      cameraTarget.lerp(desiredTarget, smoothTarget);
-      camera.lookAt(cameraTarget);
-
-      machineGroups.forEach((group, name) => {
-        const selected = name === focusRef.current;
-        scaleGoal.setScalar(selected ? 1.025 : 1);
-        group.scale.lerp(scaleGoal, 1 - Math.exp(-7 * delta));
-        const ring = group.userData.selectionRing as THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>;
-        ring.material.opacity += ((selected ? .48 + Math.sin(elapsed * 3.1) * .12 : 0) - ring.material.opacity) * (1 - Math.exp(-8 * delta));
-        (group.userData.leds as THREE.Mesh[]).forEach((led) => {
-          const ledMaterial = led.material as THREE.MeshStandardMaterial;
-          ledMaterial.emissiveIntensity = 2.7 + Math.sin(elapsed * 2.2 + Number(led.userData.pulseOffset)) * .55;
-        });
-      });
-
-      const speaking = otisSpeakingRef.current;
-      if (!speaking) otisProgress = (otisProgress + delta * .018) % 1;
-      otisPath.getPointAt(otisProgress, otisPosition);
-      otisPath.getTangentAt(otisProgress, otisTangent);
-      otis.group.position.lerp(otisPosition, 1 - Math.exp(-8 * delta));
-      const walkHeading = Math.atan2(otisTangent.x, otisTangent.z);
-      const speakingHeading = Math.atan2(camera.position.x - otis.group.position.x, camera.position.z - otis.group.position.z);
-      otis.group.rotation.y = dampAngle(otis.group.rotation.y, speaking ? speakingHeading : walkHeading, speaking ? 7 : 10, delta);
-
-      const stride = speaking ? 0 : Math.sin(elapsed * 5.4) * .48;
-      otis.leftLeg.rotation.x += (stride - otis.leftLeg.rotation.x) * (1 - Math.exp(-11 * delta));
-      otis.rightLeg.rotation.x += (-stride - otis.rightLeg.rotation.x) * (1 - Math.exp(-11 * delta));
-      otis.leftArm.rotation.x += ((-stride * .72) - otis.leftArm.rotation.x) * (1 - Math.exp(-10 * delta));
-      const rightArmTarget = speaking ? -1.02 + Math.sin(elapsed * 4.2) * .16 : stride * .72;
-      otis.rightArm.rotation.x += (rightArmTarget - otis.rightArm.rotation.x) * (1 - Math.exp(-10 * delta));
-      otis.rightArm.rotation.z += ((speaking ? -.45 : 0) - otis.rightArm.rotation.z) * (1 - Math.exp(-10 * delta));
-      otis.head.rotation.x = Math.sin(elapsed * (speaking ? 3.1 : 1.15)) * (speaking ? .045 : .018);
-      otis.head.rotation.y = Math.sin(elapsed * .7) * .055;
-      otis.group.position.y = otisPosition.y + (speaking ? Math.sin(elapsed * 2.6) * .006 : Math.abs(Math.sin(elapsed * 5.4)) * .025);
-      const blink = Math.sin(elapsed * .82) > .992 ? .12 : 1;
-      otis.eyes.forEach((eye) => { eye.scale.y = blink; });
-
-      dust.rotation.y = elapsed * .006;
-      dust.position.y = Math.sin(elapsed * .17) * .08;
-      workLight.intensity = 17.5 + Math.sin(elapsed * .45) * .35;
-      renderer.render(scene, camera);
-      animationId = requestAnimationFrame(animate);
-    }
-    animate();
-
-    function onVisibilityChange() {
-      isVisible = document.visibilityState === "visible";
-      if (isVisible) clock.getDelta();
-    }
-    document.addEventListener("visibilitychange", onVisibilityChange);
-
-    const resizeObserver = new ResizeObserver(() => {
-      if (!mount.clientWidth || !mount.clientHeight) return;
-      camera.aspect = mount.clientWidth / mount.clientHeight;
-      camera.updateProjectionMatrix();
-      renderer.setSize(mount.clientWidth, mount.clientHeight);
-    });
-    resizeObserver.observe(mount);
-
-    return () => {
-      cancelAnimationFrame(animationId);
-      resizeObserver.disconnect();
-      document.removeEventListener("visibilitychange", onVisibilityChange);
-      renderer.domElement.removeEventListener("pointerdown", onPointerDown);
-      renderer.domElement.removeEventListener("pointermove", onPointerMove);
-      renderer.domElement.removeEventListener("pointerleave", onPointerLeave);
-      renderer.domElement.removeEventListener("pointerup", onPointerUp);
-      renderer.domElement.removeEventListener("wheel", onWheel);
-      renderer.domElement.removeEventListener("keydown", onKeyDown);
-      scene.traverse((object) => {
-        if (object instanceof THREE.Mesh || object instanceof THREE.Points) {
-          object.geometry?.dispose();
-          const materials = Array.isArray(object.material) ? object.material : [object.material];
-          materials.forEach((material) => {
-            const mapped = material as THREE.MeshBasicMaterial;
-            mapped.map?.dispose();
-            material.dispose();
-          });
-        }
-      });
-      renderer.dispose();
-      renderer.domElement.remove();
-    };
-  }, [services]);
-
-  return <section className="machine-floor-3d" aria-label="Interactive machine floor">
-    <div ref={mountRef} className="scene-canvas" />
-    <div className="scene-vignette" />
-    <div className="scene-title"><span>LIVE MACHINE FLOOR</span><b>3D SERVICE GARAGE</b><small>CLICK EQUIPMENT · SCROLL TO ZOOM · DRAG IN WALK MODE</small></div>
-    <div className="scene-controls"><button className={mode === "overview" ? "active" : ""} onClick={() => setMode("overview")}>OVERVIEW</button><button className={mode === "walk" ? "active" : ""} onClick={() => setMode("walk")}>WALK MODE</button></div>
-    <div className="scene-motion-status"><i /> FLUID MOTION</div>
-    <div className="scene-legend"><span><i className="healthy"/> NORMAL</span><span><i className="watch"/> AFFECTED</span><span><i className="degraded"/> ATTENTION</span></div>
-  </section>;
+  return (
+    <div className="relative h-full min-h-[420px] w-full overflow-hidden rounded-[inherit] bg-[#0b1014]">
+      <Canvas shadows dpr={[1, 1.75]} camera={{ position: PRESETS.overview.position, fov: 48, near: 0.1, far: 80 }} gl={{ antialias: true, toneMappingExposure: 1.28, powerPreference: 'high-performance' }}>
+        <color attach="background" args={['#0b1014']} />
+        <fog attach="fog" args={['#0b1014', 14, 32]} />
+        <GarageWorld
+          environment={environment}
+          onlineCount={onlineCount}
+          preset={preset}
+          onRackClick={() => selectedService && onSelect(selectedService.name)}
+          onBenchClick={onOtisClick}
+          onOtisClick={onOtisClick}
+          otisSpeaking={otisSpeaking}
+        />
+      </Canvas>
+      <div className="pointer-events-none absolute left-3 top-3 rounded-lg border border-white/10 bg-slate-950/70 px-2.5 py-1.5 text-[10px] uppercase tracking-[0.18em] text-slate-300 backdrop-blur-md">
+        {environment === 'live' ? `${onlineCount} online` : environment} · Otis {otisSpeaking ? 'speaking' : 'ready'}
+      </div>
+      <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-end justify-center bg-gradient-to-t from-black/75 via-black/20 to-transparent px-3 pb-3 pt-12">
+        <div className="pointer-events-auto flex max-w-full gap-1.5 overflow-x-auto rounded-xl border border-emerald-300/20 bg-slate-950/75 p-1.5 backdrop-blur-md">
+          {presets.map((item) => (
+            <button key={item.id} type="button" onClick={() => setPreset(item.id)} className={`whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition ${preset === item.id ? 'border-emerald-300/45 bg-emerald-400/15 text-emerald-200' : 'border-white/10 bg-white/5 text-slate-300 hover:border-white/20 hover:text-white'}`}>
+              {item.label}
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
 }

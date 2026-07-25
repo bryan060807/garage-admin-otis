@@ -79,7 +79,7 @@ try {
   env.NPM_CONFIG_MAXSOCKETS = "1";
   env.NPM_CONFIG_FETCH_RETRIES = "0";
   env.NPM_CONFIG_FETCH_TIMEOUT = "30000";
-  const npmCiArgs = ["ci", "--cache", paths.cache];
+  const npmCiArgs = ["ci", "--include=dev", "--cache", paths.cache];
   if (useSeededCache) npmCiArgs.push("--prefer-offline");
   await run("npm", npmCiArgs, env, durationMs(process.env.SITES_INSTALL_TIMEOUT, 480_000), durationMs(process.env.SITES_INSTALL_KILL_AFTER, 15_000));
 

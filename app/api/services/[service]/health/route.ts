@@ -6,7 +6,7 @@ export async function GET(_: Request, { params }: { params: Promise<{ service: s
   try {
     await requireGarageOperator();
     const { service } = await params;
-    return await garageApiFetch(`/api/services/${encodeURIComponent(assertServiceName(service))}/health`);
+    return await garageApiFetch(`/services/${encodeURIComponent(assertServiceName(service))}/health`);
   } catch (error) {
     return garageApiErrorResponse(error);
   }

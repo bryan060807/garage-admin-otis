@@ -1,5 +1,3 @@
-import { getChatGPTUser } from "../../chatgpt-auth";
-
 type ChatMessage = { role: "user" | "assistant"; content: string };
 
 export const dynamic = "force-dynamic";
@@ -42,12 +40,10 @@ function responseText(payload: unknown) {
 }
 
 export async function GET() {
-  if (!(await getChatGPTUser())) return Response.json({ error: "Operator sign-in is required." }, { status: 401, headers: { "Cache-Control": "no-store" } });
   return Response.json({ connected: Boolean(openAIKey()) }, { headers: { "Cache-Control": "no-store" } });
 }
 
 export async function POST(request: Request) {
-  if (!(await getChatGPTUser())) return Response.json({ error: "Operator sign-in is required." }, { status: 401, headers: { "Cache-Control": "no-store" } });
   const origin = request.headers.get("origin");
   if (origin && origin !== new URL(request.url).origin) return Response.json({ error: "Origin not allowed" }, { status: 403 });
   if (rateLimited(request)) return Response.json({ error: "Otis is handling enough paperwork for one shift. Try again shortly." }, { status: 429 });

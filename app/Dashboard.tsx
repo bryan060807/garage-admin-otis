@@ -2,17 +2,19 @@
 
 import { useCallback, useEffect, useMemo, useState, type ComponentType } from "react";
 import OtisConversation from "./OtisConversation";
+import { actionConfirmation, APPROVED_EXECUTION_UNAVAILABLE, normalizeActionProposal, normalizeActionProposals, VOLATILE_ACTION_WARNING, type ActionProposal } from "./action-proposals";
+import { observationId } from "./observation";
 import { createBriefing, normalizeHealth, normalizeLogs, normalizeServiceInventory, previewInventory, previewLogs, type Condition, type ObservedLogs, type ObservedService } from "./observed-evidence";
 import { buildOperatorContext, type OperatorPriority } from "./operator-context";
 import { createObservationInspectorSnapshot, isObservationInspectorEnabled, observationKey, type ObservationInspectorSnapshot } from "./observation-inspector";
 
 type Service = ObservedService;
 
-type Phase = "Observed" | "Evidence Collected" | "Investigation" | "Repair Proposed" | "Awaiting Approval" | "Repair Executed" | "Verification" | "Closed";
+type Phase = "Observed" | "Evidence Collected" | "Proposed" | "Human Review" | "Approved or Rejected";
 type EvidenceTab = "LOGS" | "HEALTH" | "CONFIG" | "DEPENDENCIES" | "RESTARTS";
 type Overlay = "repair" | "settings" | "tools" | null;
 
-const PHASES: Phase[] = ["Observed", "Evidence Collected", "Investigation", "Repair Proposed", "Awaiting Approval", "Repair Executed", "Verification", "Closed"];
+const PHASES: Phase[] = ["Observed", "Evidence Collected", "Proposed", "Human Review", "Approved or Rejected"];
 const INITIAL_PREVIEW_OBSERVED_AT = "1970-01-01T00:00:00.000Z";
 
 function serviceCondition(service: Service): Condition {
@@ -32,7 +34,15 @@ export default function Home() {
   const [evidenceTab, setEvidenceTab] = useState<EvidenceTab>("LOGS");
   const [phaseIndex, setPhaseIndex] = useState(0);
   const [toast, setToast] = useState("");
-  const [approvalOpen, setApprovalOpen] = useState(false);
+  const [proposalOpen, setProposalOpen] = useState(false);
+  const [proposalReason, setProposalReason] = useState("");
+  const [proposalIdempotencyKey, setProposalIdempotencyKey] = useState("");
+  const [proposals, setProposals] = useState<ActionProposal[]>([]);
+  const [reviewingProposal, setReviewingProposal] = useState<ActionProposal | null>(null);
+  const [reviewDecision, setReviewDecision] = useState<"approve" | "reject">("approve");
+  const [reviewConfirmation, setReviewConfirmation] = useState("");
+  const [reviewNote, setReviewNote] = useState("");
+  const [actionLoading, setActionLoading] = useState(false);
   const [toolMode, setToolMode] = useState<"inspection" | "repair">("inspection");
   const [otisOpen, setOtisOpen] = useState(false);
   const [GarageSceneComponent, setGarageSceneComponent] = useState<ComponentType<{ services: Service[]; selectedName: string; onSelect: (name: string) => void; onOtisClick: () => void; otisSpeaking: boolean }> | null>(null);
@@ -47,6 +57,15 @@ export default function Home() {
   const operatorContext = useMemo(() => buildOperatorContext(services, selected.name, selectedLogs), [services, selected.name, selectedLogs]);
   const observationInspector = useMemo(() => createObservationInspectorSnapshot(services, selectedLogs, operatorContext), [services, selectedLogs, operatorContext]);
   const showObservationInspector = isObservationInspectorEnabled(process.env.NODE_ENV);
+  const restartCapability = selected.capabilities.restart;
+  const selectedEvidenceRefs = useMemo(() => {
+    const references = [observationId(selected.observation), observationId(selected.health.observation)];
+    if (selectedLogs.serviceName === selected.name && selectedLogs.source === "live") {
+      references.push(observationId(selectedLogs.observation));
+    }
+    return Array.from(new Set(references));
+  }, [selected, selectedLogs]);
+  const proposedCount = proposals.filter((proposal) => proposal.state === "proposed").length;
 
   const flash = useCallback((message: string) => {
     setToast(message);
@@ -76,12 +95,29 @@ export default function Home() {
     }
   }, [flash]);
 
+  const refreshProposals = useCallback(async () => {
+    try {
+      const response = await fetch("/api/actions/proposals", { headers: { Accept: "application/json" }, cache: "no-store" });
+      if (!response.ok) throw new Error("unavailable");
+      const items = normalizeActionProposals(await response.json());
+      if (!items) throw new Error("malformed");
+      setProposals(items);
+    } catch {
+      setProposals([]);
+    }
+  }, []);
+
   useEffect(() => {
     const timer = window.setTimeout(() => {
       refresh();
     }, 0);
     return () => window.clearTimeout(timer);
   }, [refresh]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => refreshProposals(), 0);
+    return () => window.clearTimeout(timer);
+  }, [refreshProposals]);
 
   useEffect(() => {
     let active = true;
@@ -120,22 +156,79 @@ export default function Home() {
     }
   }
 
+  function openRestartProposal() {
+    if (!connected || !restartCapability.supported) return;
+    setProposalReason("");
+    setProposalIdempotencyKey(crypto.randomUUID());
+    setProposalOpen(true);
+  }
+
   async function proposeRestart() {
-    setApprovalOpen(false);
-    if (!connected) {
-      flash("Proposal recorded in preview — execution blocked until live API connects");
-      return;
-    }
+    if (!connected || !restartCapability.supported || proposalReason.trim().length < 12) return;
+    setActionLoading(true);
     try {
-      const response = await fetch("/api/actions", {
+      const response = await fetch("/api/actions/proposals", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ actionType: "restart-service", serviceName: selected.name, host: selected.host, requestedBy: "garage-operator", reason: "RO-0247: restart proposed after evidence review" }),
+        body: JSON.stringify({
+          actionType: "restart-service",
+          serviceName: selected.name,
+          reason: proposalReason,
+          evidenceRefs: selectedEvidenceRefs,
+          idempotencyKey: proposalIdempotencyKey,
+        }),
       });
       if (!response.ok) throw new Error();
-      flash("Restart proposal created — execution still requires approval");
+      const payload = await response.json() as { proposal?: unknown };
+      const proposal = normalizeActionProposal(payload.proposal);
+      if (!proposal) throw new Error();
+      setProposals((current) => [proposal, ...current.filter((item) => item.id !== proposal.id)]);
+      setProposalOpen(false);
+      setPhaseIndex(2);
+      flash("Restart proposal created — human review is required");
     } catch {
-      flash("Proposal could not reach the Service Actions system");
+      flash("Proposal could not reach the guarded action queue");
+    } finally {
+      setActionLoading(false);
+    }
+  }
+
+  function openReview(proposal: ActionProposal) {
+    setReviewingProposal(proposal);
+    setReviewDecision("approve");
+    setReviewConfirmation("");
+    setReviewNote("");
+    setPhaseIndex(3);
+  }
+
+  async function submitReview() {
+    if (!reviewingProposal || reviewingProposal.state !== "proposed") return;
+    const expected = actionConfirmation(reviewDecision, reviewingProposal.id);
+    if (reviewConfirmation !== expected || (reviewDecision === "reject" && reviewNote.trim().length < 8)) return;
+    setActionLoading(true);
+    try {
+      const response = await fetch(`/api/actions/proposals/${reviewingProposal.id}/${reviewDecision}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          expectedVersion: reviewingProposal.version,
+          confirmation: reviewConfirmation,
+          ...(reviewDecision === "reject" || reviewNote.trim() ? { reviewNote } : {}),
+        }),
+      });
+      if (!response.ok) throw new Error();
+      const payload = await response.json() as { proposal?: unknown };
+      const proposal = normalizeActionProposal(payload.proposal);
+      if (!proposal) throw new Error();
+      setProposals((current) => current.map((item) => item.id === proposal.id ? proposal : item));
+      setReviewingProposal(null);
+      setPhaseIndex(4);
+      flash(proposal.state === "approved" ? APPROVED_EXECUTION_UNAVAILABLE : "Proposal rejected — no action was executed");
+    } catch {
+      await refreshProposals();
+      flash("Review was not recorded; refresh the proposal version and try again");
+    } finally {
+      setActionLoading(false);
     }
   }
 
@@ -165,10 +258,10 @@ export default function Home() {
 
       <section className="shift-strip" aria-label="Current shift summary">
         <div><span>SHIFT</span><b>A · 08:00–16:00</b></div>
-        <div><span>ACTIVE WORK</span><b>UNAVAILABLE</b></div>
-        <div><span>AWAITING APPROVAL</span><b>UNAVAILABLE</b></div>
-        <div><span>VERIFICATION</span><b>UNAVAILABLE</b></div>
-        <div className="policy-stamp">OBSERVE <i>→</i> PROPOSE <i>→</i> APPROVE <i>→</i> APPLY <i>→</i> VERIFY</div>
+        <div><span>ACTION QUEUE</span><b>{proposals.length}</b></div>
+        <div><span>AWAITING REVIEW</span><b>{proposedCount}</b></div>
+        <div><span>EXECUTION</span><b>UNAVAILABLE</b></div>
+        <div className="policy-stamp">OBSERVE <i>→</i> PROPOSE <i>→</i> HUMAN REVIEW <i>→</i> APPROVE OR REJECT</div>
       </section>
 
       <div className="workspace">
@@ -198,7 +291,17 @@ export default function Home() {
             <div className="work-order-head">
               <div className="work-tag"><span>OBSERVATION MODE</span><b>NO LIVE INCIDENT</b></div>
               <div><p className="eyebrow">SELECTED SERVICE / {selected.host.toUpperCase()}</p><h2>Evidence review before action</h2><p>Incident, restart, and repair claims are unavailable until supported by observed live evidence.</p></div>
-              <button className="record-button" onClick={() => setOverlay("repair")}>OPEN MAINTENANCE RECORD <span>↗</span></button>
+              <div className="work-order-actions">
+                <button
+                  className="record-button propose-restart-button"
+                  onClick={openRestartProposal}
+                  disabled={!connected || !restartCapability.supported}
+                  title={!connected ? "Restart proposals require live inventory." : restartCapability.reason || "Create an evidence-backed restart proposal."}
+                >
+                  PROPOSE RESTART <span>→</span>
+                </button>
+                <button className="record-button" onClick={() => setOverlay("repair")}>OPEN MAINTENANCE RECORD <span>↗</span></button>
+              </div>
             </div>
 
             <div className="incident-timeline" aria-label="Incident lifecycle">
@@ -250,25 +353,21 @@ export default function Home() {
 
           {showObservationInspector && <ObservationInspector snapshot={observationInspector} />}
 
-          <article className="approval-queue panel">
-            <div className="panel-heading compact"><div><p className="eyebrow">GUARDED ACTIONS</p><h2>Approval Queue</h2></div><span className="count-badge">1</span></div>
-            <button className="approval-card" onClick={() => setApprovalOpen(true)}><span><small>PROPOSAL REQUIRED</small><b>Restart selected service</b><em>Rollback requires operator review</em></span><strong>REVIEW →</strong></button>
-          </article>
+          <ActionQueue proposals={proposals} proposedCount={proposedCount} onReview={openReview} onRefresh={refreshProposals} />
 
           <article className="tool-bench panel">
             <div className="panel-heading compact"><div><p className="eyebrow">CONTROLLED ACCESS</p><h2>Tool Bench</h2></div></div>
             <div className="tool-switch"><button className={toolMode === "inspection" ? "active" : ""} onClick={() => setToolMode("inspection")}>INSPECTION</button><button className={toolMode === "repair" ? "active repair" : ""} onClick={() => setToolMode("repair")}>REPAIR</button></div>
             <div className="tool-grid">
-              {(toolMode === "inspection" ? ["Health Check", "View Logs", "Inspect Ports", "Compare Config", "Dependency Graph", "Runtime Details"] : ["Restart Service", "Reload Config", "Apply Patch", "Rebuild Container"]).map((tool) => <button key={tool} onClick={() => {
-                if (toolMode === "repair") { setApprovalOpen(true); return; }
+              {toolMode === "inspection" ? ["Health Check", "View Logs", "Inspect Ports", "Compare Config", "Dependency Graph", "Runtime Details"].map((tool) => <button key={tool} onClick={() => {
                 if (tool === "Health Check") runHealthCheck();
                 else if (tool === "View Logs") fetchLogs();
                 else if (tool === "Dependency Graph") setEvidenceTab("DEPENDENCIES");
                 else if (tool === "Compare Config") setEvidenceTab("CONFIG");
                 else flash(`${tool} inspection opened for ${selected.displayName}`);
-              }}><i>{toolMode === "inspection" ? "⌁" : "!"}</i><span>{tool}</span></button>)}
+              }}><i>⌁</i><span>{tool}</span></button>) : restartCapability.supported && connected ? <button onClick={openRestartProposal}><i>!</i><span>Propose restart</span></button> : <p className="action-disabled">{connected ? restartCapability.reason || "Restart proposals are unavailable for this service." : "Restart proposals require live trusted inventory."}</p>}
             </div>
-            {toolMode === "repair" && <p className="guard-note">Repair tools create proposals. Nothing executes without explicit approval.</p>}
+            {toolMode === "repair" && <p className="guard-note">{restartCapability.supported ? "Restart creates an evidence-backed proposal for human review. Approval cannot execute it in this milestone." : restartCapability.reason || "Restart proposals are unavailable for this service."}</p>}
           </article>
         </aside>
       </div>
@@ -278,17 +377,49 @@ export default function Home() {
       {overlay && <div className="overlay" onMouseDown={(event) => event.target === event.currentTarget && setOverlay(null)}>
         <aside className="drawer">
           <button className="close" onClick={() => setOverlay(null)} aria-label="Close drawer">×</button>
-          {overlay === "settings" ? <Settings save={saveSettings} /> : overlay === "tools" ? null : <RepairRecord phaseIndex={phaseIndex} setPhaseIndex={setPhaseIndex} onApprove={() => setApprovalOpen(true)} />}
+          {overlay === "settings" ? <Settings save={saveSettings} /> : overlay === "tools" ? null : <RepairRecord phaseIndex={phaseIndex} setPhaseIndex={setPhaseIndex} onApprove={openRestartProposal} />}
         </aside>
       </div>}
 
-      {approvalOpen && <div className="modal-layer" role="dialog" aria-modal="true" aria-labelledby="approval-title">
-        <div className="approval-modal"><p className="eyebrow">EXPLICIT AUTHORIZATION REQUIRED</p><h2 id="approval-title">Authorize restart proposal?</h2><p>This approves a guarded restart request for <b>{selected.displayName}</b>. It does not authorize unrelated repairs.</p><dl><div><dt>EVIDENCE</dt><dd>Review current observed evidence</dd></div><div><dt>RISK</dt><dd>Not assessed by this view</dd></div><div><dt>ROLLBACK</dt><dd>Operator plan required</dd></div></dl><label className="verify-check"><input type="checkbox" defaultChecked/> Run post-action health and dependency verification</label><div className="modal-actions"><button onClick={() => setApprovalOpen(false)}>CANCEL</button><button className="approve" onClick={proposeRestart}>AUTHORIZE PROPOSAL</button></div></div>
+      {proposalOpen && <div className="modal-layer" role="dialog" aria-modal="true" aria-labelledby="proposal-title">
+        <div className="approval-modal action-modal"><p className="eyebrow">OBSERVE · PROPOSE</p><h2 id="proposal-title">Propose restart for {selected.displayName}</h2><p>This creates a volatile review record only. Host, manager, process, executor, and operator identity are derived server-side.</p><label className="action-field">OPERATOR REASON<textarea value={proposalReason} maxLength={500} onChange={(event) => setProposalReason(event.target.value)} placeholder="Describe the observed condition and why a restart should be reviewed." /></label><section className="proposal-evidence"><b>EVIDENCE REFERENCES</b><ul>{selectedEvidenceRefs.map((reference) => <li key={reference}>{reference}</li>)}</ul></section><p className="volatile-warning">{VOLATILE_ACTION_WARNING}</p><div className="modal-actions"><button onClick={() => setProposalOpen(false)}>CANCEL</button><button className="approve" disabled={actionLoading || proposalReason.trim().length < 12} onClick={proposeRestart}>{actionLoading ? "CREATING…" : "CREATE PROPOSAL"}</button></div></div>
+      </div>}
+
+      {reviewingProposal && <div className="modal-layer" role="dialog" aria-modal="true" aria-labelledby="review-title">
+        <div className="approval-modal action-modal"><p className="eyebrow">HUMAN REVIEW · VERSION {reviewingProposal.version}</p><h2 id="review-title">Review {reviewingProposal.actionType}</h2><p><b>{reviewingProposal.serviceName}</b> · {reviewingProposal.id}</p>{reviewingProposal.state === "approved" && <p className="approved-unavailable">{APPROVED_EXECUTION_UNAVAILABLE}</p>}<dl><div><dt>STATE</dt><dd>{reviewingProposal.state}</dd></div><div><dt>EVIDENCE</dt><dd>{reviewingProposal.evidenceRefs.length} references</dd></div><div><dt>EXPIRES</dt><dd>{reviewingProposal.expiresAt}</dd></div></dl><section className="audit-review"><b>AUDIT TIMELINE</b>{reviewingProposal.events.map((event) => <p key={event.id}><span>{event.eventType}</span>{event.timestamp}<small>{event.actorDisplayName} · v{event.version}</small></p>)}</section>{reviewingProposal.state === "proposed" && <><div className="review-switch"><button className={reviewDecision === "approve" ? "active" : ""} onClick={() => { setReviewDecision("approve"); setReviewConfirmation(""); }}>APPROVE</button><button className={reviewDecision === "reject" ? "active reject" : ""} onClick={() => { setReviewDecision("reject"); setReviewConfirmation(""); }}>REJECT</button></div><label className="action-field">TYPE EXACTLY <code>{actionConfirmation(reviewDecision, reviewingProposal.id)}</code><input value={reviewConfirmation} onChange={(event) => setReviewConfirmation(event.target.value)} /></label><label className="action-field">{reviewDecision === "reject" ? "REJECTION NOTE · REQUIRED" : "REVIEW NOTE · OPTIONAL"}<textarea value={reviewNote} maxLength={500} onChange={(event) => setReviewNote(event.target.value)} /></label></>}<p className="volatile-warning">Approval records authority for a future workflow. Execution and verification remain unavailable.</p><div className="modal-actions"><button onClick={() => setReviewingProposal(null)}>CLOSE</button>{reviewingProposal.state === "proposed" && <button className={reviewDecision === "approve" ? "approve" : "reject"} disabled={actionLoading || reviewConfirmation !== actionConfirmation(reviewDecision, reviewingProposal.id) || (reviewDecision === "reject" && reviewNote.trim().length < 8)} onClick={submitReview}>{actionLoading ? "RECORDING…" : `RECORD ${reviewDecision.toUpperCase()}`}</button>}</div></div>
       </div>}
       {otisOpen && <OtisConversation service={{ displayName: selected.displayName, condition: serviceCondition(selected), activity: selected.activity, warnings: [] }} onClose={() => setOtisOpen(false)} />}
       {toast && <div className="toast">{toast}</div>}
     </main>
   );
+}
+
+function ActionQueue({
+  proposals,
+  proposedCount,
+  onReview,
+  onRefresh,
+}: {
+  proposals: ActionProposal[];
+  proposedCount: number;
+  onReview: (proposal: ActionProposal) => void;
+  onRefresh: () => void;
+}) {
+  return <article className="approval-queue panel" aria-label="Action Queue">
+    <div className="panel-heading compact"><div><p className="eyebrow">GUARDED ACTIONS</p><h2>Action Queue</h2></div><button className="queue-refresh" onClick={onRefresh}>↻</button><span className="count-badge">{proposedCount}</span></div>
+    <p className="volatile-warning">{VOLATILE_ACTION_WARNING}</p>
+    <p className="execution-boundary">{APPROVED_EXECUTION_UNAVAILABLE}</p>
+    {proposals.length === 0
+      ? <p className="queue-empty">No in-memory action proposals are available.</p>
+      : <div className="action-list">{proposals.map((proposal) => <article className={`action-card ${proposal.state}`} key={proposal.id}>
+        <header><div><small>{proposal.id}</small><b>{proposal.serviceName}</b><span>{proposal.actionType}</span></div><strong>{proposal.state.toUpperCase()}</strong></header>
+        <p>{proposal.reason}</p>
+        <dl><div><dt>EVIDENCE</dt><dd>{proposal.evidenceRefs.length}</dd></div><div><dt>CREATED</dt><dd>{proposal.createdAt}</dd></div><div><dt>EXPIRES</dt><dd>{proposal.expiresAt}</dd></div><div><dt>VERSION</dt><dd>{proposal.version}</dd></div></dl>
+        {proposal.state === "approved" && <p className="approved-unavailable">{APPROVED_EXECUTION_UNAVAILABLE}</p>}
+        <details><summary>AUDIT TIMELINE · {proposal.events.length}</summary><ol>{proposal.events.map((event) => <li key={event.id}><b>{event.eventType}</b><span>{event.timestamp}</span><small>{event.actorDisplayName} · {event.previousState || "created"} → {event.nextState} · v{event.version}</small></li>)}</ol></details>
+        <button onClick={() => onReview(proposal)}>{proposal.state === "proposed" ? "REVIEW" : "INSPECT"} →</button>
+      </article>)}</div>}
+  </article>;
 }
 
 function EvidenceCard({ label, value, tone, note }: { label: string; value: string; tone: string; note: string }) {
@@ -356,7 +487,7 @@ function RepairRecord({ phaseIndex, setPhaseIndex, onApprove }: { phaseIndex: nu
     ["Affected services", "Unavailable until live dependency evidence is observed."],
     ["Risk assessment", "Not assessed by this view."],
     ["Rollback plan", "Operator-supplied plan required before approval."],
-    ["Approval history", "No live approval history is attached."],
+    ["Approval history", "Use the volatile Action Queue for current proposal audit events."],
   ];
-  return <><div className="record-title"><div><p className="eyebrow">MAINTENANCE RECORD</p><h2>UNAVAILABLE</h2></div><span>OBSERVE<br/><small>NO LIVE RECORD</small></span></div><p className="drawer-lead">No static incident record is presented as live evidence.</p><div className="record-sections">{sections.map(([title, text]) => <section key={title}><h3>{title}</h3><p>{text}</p></section>)}</div><section className="verification-list"><h3>Verification checklist</h3>{["Process returns online", "Readiness passes twice", "Dependent services remain healthy", "Journal completion evidence"].map((item, index) => <label key={item}><input type="checkbox" checked={index === 0 && phaseIndex > 5} readOnly/><span>{item}</span></label>)}</section><section className="completion-notes"><h3>Completion notes</h3><p>Pending execution and independent verification. Success has not been claimed.</p></section><div className="record-actions"><button onClick={() => setPhaseIndex(Math.max(2, phaseIndex - 1))}>RETURN TO INVESTIGATION</button><button className="approve" onClick={onApprove}>REVIEW APPROVAL</button></div></>;
+  return <><div className="record-title"><div><p className="eyebrow">MAINTENANCE RECORD</p><h2>UNAVAILABLE</h2></div><span>OBSERVE<br/><small>NO LIVE RECORD</small></span></div><p className="drawer-lead">No static incident record is presented as live evidence.</p><div className="record-sections">{sections.map(([title, text]) => <section key={title}><h3>{title}</h3><p>{text}</p></section>)}</div><section className="verification-list"><h3>Execution and verification</h3><p>Unavailable in this milestone. Approval cannot run a service-manager operation.</p></section><section className="completion-notes"><h3>Completion notes</h3><p>No execution or verification result can be produced by this release.</p></section><div className="record-actions"><button onClick={() => setPhaseIndex(Math.max(0, phaseIndex - 1))}>RETURN TO EVIDENCE</button><button className="approve" onClick={onApprove}>PROPOSE RESTART</button></div></>;
 }

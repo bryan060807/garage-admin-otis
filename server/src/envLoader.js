@@ -2,6 +2,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const ENV_FILES = [".env.local", ".env"];
+const LEGACY_ENV_FILE = path.resolve(__dirname, "../../../garage-admin-v2/.env");
 
 function malformedEnvironmentError(fileName, lineNumber) {
   return new Error(`Malformed environment file ${fileName} at line ${lineNumber}.`);
@@ -66,31 +67,48 @@ function validateEnvironmentFile(contents, fileName) {
   }
 }
 
+function loadEnvironmentFile(filePath, displayName, dependencies) {
+  const { readFileSync, loadEnvFile } = dependencies;
+  let contents;
+
+  try {
+    contents = readFileSync(filePath, "utf8");
+  } catch (error) {
+    if (error?.code === "ENOENT") return false;
+    throw new Error(`Failed to read environment file ${displayName}.`, { cause: error });
+  }
+
+  validateEnvironmentFile(contents, displayName);
+
+  try {
+    loadEnvFile(filePath);
+  } catch (error) {
+    throw new Error(`Failed to load environment file ${displayName}.`, { cause: error });
+  }
+
+  return true;
+}
+
 function loadRootEnvironment(options = {}) {
   const rootDir = options.rootDir || path.resolve(__dirname, "../..");
   const readFileSync = options.readFileSync || fs.readFileSync;
   const loadEnvFile = options.loadEnvFile || process.loadEnvFile;
   const loadedFiles = [];
+  const dependencies = { readFileSync, loadEnvFile };
 
   for (const fileName of ENV_FILES) {
     const filePath = path.resolve(rootDir, fileName);
-    let contents;
-
-    try {
-      contents = readFileSync(filePath, "utf8");
-    } catch (error) {
-      if (error?.code === "ENOENT") continue;
-      throw new Error(`Failed to read environment file ${fileName}.`, { cause: error });
+    if (loadEnvironmentFile(filePath, fileName, dependencies)) {
+      loadedFiles.push(fileName);
     }
+  }
 
-    validateEnvironmentFile(contents, fileName);
+  const legacyEnvFile = options.legacyEnvFile === undefined
+    ? (options.rootDir ? null : LEGACY_ENV_FILE)
+    : options.legacyEnvFile;
 
-    try {
-      loadEnvFile(filePath);
-    } catch (error) {
-      throw new Error(`Failed to load environment file ${fileName}.`, { cause: error });
-    }
-    loadedFiles.push(fileName);
+  if (legacyEnvFile && loadEnvironmentFile(legacyEnvFile, "legacy Garage Admin environment", dependencies)) {
+    loadedFiles.push("legacy Garage Admin environment");
   }
 
   return { loadedFiles };
@@ -98,6 +116,7 @@ function loadRootEnvironment(options = {}) {
 
 module.exports = {
   ENV_FILES,
+  LEGACY_ENV_FILE,
   loadRootEnvironment,
   validateEnvironmentFile,
 };

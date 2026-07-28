@@ -12,6 +12,10 @@ function coerceBoolean(value, fallback = false) {
   return String(value).trim().toLowerCase() === "true";
 }
 
+function coerceClampedNumber(value, fallback, minimum, maximum) {
+  return Math.min(maximum, Math.max(minimum, coerceNumber(value, fallback)));
+}
+
 function createConfig(environment = process.env) {
   const controlPlanePort = coerceNumber(environment.GARAGE_CONTROL_PLANE_PORT, 3011);
 
@@ -30,6 +34,16 @@ function createConfig(environment = process.env) {
     pm2MinHealthyUptimeSeconds: coerceNumber(environment.PM2_MIN_HEALTHY_UPTIME_SECONDS, 30),
     pm2FlappingRestartThreshold: coerceNumber(environment.PM2_FLAPPING_RESTART_THRESHOLD, 5),
     pm2HighRestartThreshold: coerceNumber(environment.PM2_HIGH_RESTART_THRESHOLD, 20),
+    actionProposalTtlMs: coerceClampedNumber(
+      environment.ACTION_PROPOSAL_TTL_MS,
+      30 * 60 * 1000,
+      60 * 1000,
+      24 * 60 * 60 * 1000,
+    ),
+    garageApiAuthToken: environment.GARAGE_API_AUTH_TOKEN || "",
+    garageOperatorId: environment.GARAGE_OPERATOR_ID || "garage-operator",
+    garageOperatorDisplayName: environment.GARAGE_OPERATOR_DISPLAY_NAME || "Garage Operator",
+    garageUiOrigin: environment.GARAGE_UI_ORIGIN || "",
   };
 }
 

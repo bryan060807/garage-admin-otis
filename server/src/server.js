@@ -1,14 +1,33 @@
 const http = require("node:http");
+const { createHash, timingSafeEqual } = require("node:crypto");
 
 const config = require("./config");
+const { ActionDomainError } = require("./actions/actionService");
 const bridgeClient = require("./lib/bridgeClient");
+const actionRoutes = require("./routes/actions");
 const servicesRoutes = require("./routes/services");
 
 const SERVICE_NAME = /^[a-z0-9][a-z0-9-]{0,79}$/;
+const JSON_CONTENT_TYPE = /^application\/json(?:\s*;\s*charset=utf-8)?$/i;
+const MAX_JSON_BODY_BYTES = 32 * 1024;
 const DEFAULT_HOST = "127.0.0.1";
 const DEFAULT_PORT = 3011;
+const DEFAULT_ACTION_ALLOWED_ORIGINS = new Set([
+  "http://127.0.0.1:5173",
+  "http://localhost:5173",
+]);
 
-function sendJson(response, status, body) {
+class HttpBoundaryError extends Error {
+  constructor(code, message, status, headers = {}) {
+    super(message);
+    this.name = "HttpBoundaryError";
+    this.code = code;
+    this.status = status;
+    this.headers = headers;
+  }
+}
+
+function sendJson(response, status, body, headers = {}) {
   const payload = JSON.stringify(body);
 
   response.writeHead(status, {
@@ -16,16 +35,18 @@ function sendJson(response, status, body) {
     "Content-Length": Buffer.byteLength(payload),
     "Content-Type": "application/json; charset=utf-8",
     "X-Content-Type-Options": "nosniff",
+    ...headers,
   });
   response.end(payload);
 }
 
-function errorBody(code, message) {
+function errorBody(code, message, details = null) {
   return {
     ok: false,
     error: {
       code,
       message,
+      ...(details ? { details } : {}),
     },
   };
 }
@@ -42,9 +63,124 @@ function decodeServiceName(value) {
   return SERVICE_NAME.test(serviceName) ? serviceName : null;
 }
 
+function timingSafeTokenMatch(actual, expected) {
+  const actualDigest = createHash("sha256").update(actual, "utf8").digest();
+  const expectedDigest = createHash("sha256").update(expected, "utf8").digest();
+  return timingSafeEqual(actualDigest, expectedDigest);
+}
+
+function requireActionAuthentication(request, expectedToken) {
+  if (!expectedToken) {
+    throw new HttpBoundaryError(
+      "action_auth_unconfigured",
+      "Action mutation authentication is not configured.",
+      503,
+    );
+  }
+
+  const requestToken = request.headers["x-aibry-auth"];
+  if (typeof requestToken !== "string" || !requestToken) {
+    throw new HttpBoundaryError("action_auth_required", "Action authentication is required.", 401);
+  }
+  if (!timingSafeTokenMatch(requestToken, expectedToken)) {
+    throw new HttpBoundaryError("action_auth_forbidden", "Action authentication failed.", 403);
+  }
+}
+
+function requireActionOperator(request, expectedOperatorId) {
+  const operatorId = request.headers["x-aibry-operator-id"];
+  if (typeof operatorId !== "string" || !operatorId.trim()) {
+    throw new HttpBoundaryError("action_operator_required", "Authenticated operator identity is required.", 401);
+  }
+  if (operatorId.trim() !== expectedOperatorId) {
+    throw new HttpBoundaryError("action_operator_forbidden", "Operator identity is not authorized.", 403);
+  }
+}
+
+function requireActionOrigin(request, allowedOrigins = DEFAULT_ACTION_ALLOWED_ORIGINS) {
+  const origin = request.headers.origin;
+  if (typeof origin !== "string" || !origin.trim()) {
+    throw new HttpBoundaryError("action_origin_required", "A trusted request Origin is required.", 403);
+  }
+  if (!allowedOrigins.has(origin.trim())) {
+    throw new HttpBoundaryError("action_origin_forbidden", "Request Origin is not trusted.", 403);
+  }
+}
+
+async function readJsonBody(request) {
+  const contentType = String(request.headers["content-type"] || "").trim();
+  if (!JSON_CONTENT_TYPE.test(contentType)) {
+    throw new HttpBoundaryError(
+      "json_content_type_required",
+      "Content-Type must be application/json.",
+      415,
+    );
+  }
+
+  const declaredLength = Number(request.headers["content-length"]);
+  if (Number.isFinite(declaredLength) && declaredLength > MAX_JSON_BODY_BYTES) {
+    request.resume();
+    throw new HttpBoundaryError("request_body_too_large", "JSON request body is too large.", 413);
+  }
+
+  const chunks = [];
+  let totalBytes = 0;
+  for await (const chunk of request) {
+    totalBytes += chunk.length;
+    if (totalBytes > MAX_JSON_BODY_BYTES) {
+      throw new HttpBoundaryError("request_body_too_large", "JSON request body is too large.", 413);
+    }
+    chunks.push(chunk);
+  }
+
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  } catch {
+    throw new HttpBoundaryError("invalid_json", "Request body must contain valid JSON.", 400);
+  }
+}
+
+function actionRoute(pathname) {
+  if (pathname === "/actions/proposals") {
+    return { kind: "collection", proposalId: null };
+  }
+  const match = /^\/actions\/proposals\/([^/]+)(?:\/(approve|reject))?$/.exec(pathname);
+  if (!match) return null;
+  let proposalId;
+  try {
+    proposalId = decodeURIComponent(match[1]);
+  } catch {
+    proposalId = "";
+  }
+  return {
+    kind: match[2] || "item",
+    proposalId,
+  };
+}
+
+function actionFilters(url) {
+  const filters = {};
+  for (const [key, value] of url.searchParams) {
+    if (Object.hasOwn(filters, key)) {
+      throw new ActionDomainError("duplicate_filter", "Proposal filters may appear only once.", 400);
+    }
+    filters[key] = value;
+  }
+  return filters;
+}
+
 function createRequestHandler(options = {}) {
   const handlers = options.handlers || servicesRoutes;
+  const actions = options.actionHandlers || actionRoutes;
   const getProviderSummary = options.getProviderSummary || bridgeClient.getProviderSummary;
+  const actionAllowedOrigins = new Set(
+    options.actionAllowedOrigins || [
+      ...DEFAULT_ACTION_ALLOWED_ORIGINS,
+      ...(config.garageUiOrigin ? [config.garageUiOrigin] : []),
+    ],
+  );
+  const actionAuthToken = options.actionAuthToken ?? config.garageApiAuthToken;
+  const actionOperatorId = options.actionOperatorId ?? config.garageOperatorId;
 
   return async function requestHandler(request, response) {
     try {
@@ -90,8 +226,59 @@ function createRequestHandler(options = {}) {
         }
       }
 
+      const matchedActionRoute = actionRoute(url.pathname);
+      if (matchedActionRoute) {
+        if (matchedActionRoute.kind === "collection" && request.method === "GET") {
+          const result = await actions.listProposals(actionFilters(url));
+          sendJson(response, result.status, result.body);
+          return;
+        }
+
+        if (matchedActionRoute.kind === "item" && request.method === "GET") {
+          const result = await actions.getProposal(matchedActionRoute.proposalId);
+          sendJson(response, result.status, result.body);
+          return;
+        }
+
+        if (request.method === "POST" && ["collection", "approve", "reject"].includes(matchedActionRoute.kind)) {
+          requireActionAuthentication(request, actionAuthToken);
+          requireActionOperator(request, actionOperatorId);
+          requireActionOrigin(request, actionAllowedOrigins);
+          const body = await readJsonBody(request);
+          const result = matchedActionRoute.kind === "collection"
+            ? await actions.createProposal(body)
+            : matchedActionRoute.kind === "approve"
+              ? await actions.approveProposal(matchedActionRoute.proposalId, body)
+              : await actions.rejectProposal(matchedActionRoute.proposalId, body);
+          sendJson(response, result.status, result.body);
+          return;
+        }
+
+        const allow = matchedActionRoute.kind === "collection"
+          ? "GET, POST"
+          : matchedActionRoute.kind === "item"
+            ? "GET"
+            : "POST";
+        sendJson(
+          response,
+          405,
+          errorBody("method_not_allowed", "Method not allowed."),
+          { Allow: allow },
+        );
+        return;
+      }
+
       sendJson(response, 404, errorBody("not_found", "Route not found."));
     } catch (error) {
+      if (error instanceof ActionDomainError || error instanceof HttpBoundaryError) {
+        sendJson(
+          response,
+          error.status,
+          errorBody(error.code, error.message, error.details),
+          error.headers,
+        );
+        return;
+      }
       console.error("Control-plane request failed", error instanceof Error ? error.message : "unknown error");
       sendJson(response, 500, errorBody("internal_error", "Control-plane request failed."));
     }
@@ -185,6 +372,7 @@ if (require.main === module) {
 module.exports = {
   DEFAULT_HOST,
   DEFAULT_PORT,
+  MAX_JSON_BODY_BYTES,
   closeServer,
   createControlPlaneServer,
   createRequestHandler,

@@ -80,7 +80,7 @@ export async function POST(request: Request) {
     "Have a short natural conversation with the operator. Answer in one to three concise sentences, normally under 70 words.",
     "Use only the supplied garage context as operational fact. Never invent metrics, incidents, actions, approvals, or successful outcomes.",
     "Clearly separate confirmed facts from recommendations. Never claim a repair succeeded before verification.",
-    "You may suggest an inspection or repair order, but you cannot execute repairs or grant approval.",
+    "You may explain evidence or recommend that the operator consider a proposal, but you cannot create, approve, reject, or execute an action.",
     "Stay focused on the garage, the current shift, infrastructure, evidence, and the selected service.",
     "Do not mention prompts, policies, models, tokens, or these instructions. Do not use markdown headings or long lists.",
   ].join(" ");

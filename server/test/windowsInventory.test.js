@@ -4,58 +4,48 @@ const test = require("node:test");
 const { createConfig } = require("../src/config");
 const {
   garageAdminOtisControlPlaneDefinition,
-  garageAdminRuntimeDefinition,
+  getWindowsRuntimeDefinitions,
 } = require("../src/lib/windowsInventory");
 
-test("legacy GAv2 and Otis control-plane ports have distinct defaults", () => {
+test("Otis uses the dedicated control-plane port and PM2 runtime", () => {
   const runtimeConfig = createConfig({});
-  const legacy = garageAdminRuntimeDefinition(runtimeConfig);
-  const controlPlane = garageAdminOtisControlPlaneDefinition(runtimeConfig);
+  const otis = garageAdminOtisControlPlaneDefinition(runtimeConfig);
+  const legacy = getWindowsRuntimeDefinitions().find((service) => service.id === "garage-admin-v2");
 
-  assert.equal(legacy.serviceName, "garage-admin-v2");
-  assert.equal(legacy.localPort, 3010);
-  assert.equal(legacy.processName, "garage-admin-v2");
-  assert.equal(controlPlane.serviceName, "garage-admin-otis-control-plane");
-  assert.equal(controlPlane.localPort, 3011);
-  assert.equal(controlPlane.manager, "node");
-  assert.notEqual(legacy.localPort, controlPlane.localPort);
+  assert.equal(runtimeConfig.controlPlanePort, 3011);
+  assert.equal(runtimeConfig.legacyGarageAdminV2Port, 3010);
+  assert.equal(otis.localPort, 3011);
+  assert.equal(otis.manager, "pm2");
+  assert.equal(otis.processName, "garage-admin-otis-control-plane");
+  assert.equal(otis.restartSupported, true);
+  assert.equal(otis.logsSupported, true);
+  assert.equal(legacy, undefined);
 });
 
 test("legacy and control-plane environment overrides are independent", () => {
-  const legacyOverride = createConfig({ LEGACY_GARAGE_ADMIN_V2_PORT: "4010" });
-  const controlPlaneOverride = createConfig({ GARAGE_CONTROL_PLANE_PORT: "4011" });
+  const runtimeConfig = createConfig({
+    LEGACY_GARAGE_ADMIN_V2_PORT: "4110",
+    GARAGE_CONTROL_PLANE_PORT: "4111",
+  });
 
-  assert.equal(garageAdminRuntimeDefinition(legacyOverride).localPort, 4010);
-  assert.equal(garageAdminOtisControlPlaneDefinition(legacyOverride).localPort, 3011);
-  assert.equal(garageAdminRuntimeDefinition(controlPlaneOverride).localPort, 3010);
-  assert.equal(garageAdminOtisControlPlaneDefinition(controlPlaneOverride).localPort, 4011);
-  assert.equal(controlPlaneOverride.port, 4011, "config.port remains the backward-compatible listener alias");
+  assert.equal(runtimeConfig.legacyGarageAdminV2Port, 4110);
+  assert.equal(runtimeConfig.controlPlanePort, 4111);
+  assert.notEqual(runtimeConfig.legacyGarageAdminV2Port, runtimeConfig.controlPlanePort);
 });
 
-test("the two services share a port only when both variables explicitly do", () => {
-  const defaults = createConfig({});
-  const independentOverrides = createConfig({
-    LEGACY_GARAGE_ADMIN_V2_PORT: "5010",
-    GARAGE_CONTROL_PLANE_PORT: "5011",
-  });
-  const explicitSharedOverride = createConfig({
-    LEGACY_GARAGE_ADMIN_V2_PORT: "5099",
-    GARAGE_CONTROL_PLANE_PORT: "5099",
+test("the two ports match only when both variables explicitly do", () => {
+  const runtimeConfig = createConfig({
+    LEGACY_GARAGE_ADMIN_V2_PORT: "4555",
+    GARAGE_CONTROL_PLANE_PORT: "4555",
   });
 
-  assert.notEqual(defaults.legacyGarageAdminV2Port, defaults.controlPlanePort);
-  assert.notEqual(independentOverrides.legacyGarageAdminV2Port, independentOverrides.controlPlanePort);
-  assert.equal(explicitSharedOverride.legacyGarageAdminV2Port, explicitSharedOverride.controlPlanePort);
+  assert.equal(runtimeConfig.legacyGarageAdminV2Port, 4555);
+  assert.equal(runtimeConfig.controlPlanePort, 4555);
 });
 
 test("Garage service identities are valid lowercase hyphenated identifiers", () => {
-  const runtimeConfig = createConfig({});
-  const names = [
-    garageAdminRuntimeDefinition(runtimeConfig).serviceName,
-    garageAdminOtisControlPlaneDefinition(runtimeConfig).serviceName,
-  ];
-
-  for (const name of names) {
-    assert.match(name, /^[a-z0-9][a-z0-9-]*$/);
+  const serviceNames = getWindowsRuntimeDefinitions().map((service) => service.id);
+  for (const serviceName of serviceNames) {
+    assert.match(serviceName, /^[a-z0-9][a-z0-9-]{0,79}$/);
   }
 });

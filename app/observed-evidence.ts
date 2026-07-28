@@ -32,6 +32,12 @@ export type ObservedService = EvidenceMetadata & {
   dependencies: string[];
   activity?: string;
   runtime?: { status?: string; restarts?: number; uptime?: string };
+  capabilities: {
+    restart: {
+      supported: boolean;
+      reason: string | null;
+    };
+  };
   health: ObservedHealth;
 };
 
@@ -113,6 +119,8 @@ export function normalizeServiceInventory(value: unknown, metadata: EvidenceMeta
     const name = text(item?.name);
     if (!item || !name || !SERVICE_NAME.test(name)) return [];
     const runtime = record(item.runtime);
+    const capabilities = record(item.capabilities);
+    const restart = record(capabilities?.restart);
     const health = normalizeHealth(item.health || item, metadata, name);
     if (!health) return [];
     const displayName = text(item.displayName) || name;
@@ -128,6 +136,12 @@ export function normalizeServiceInventory(value: unknown, metadata: EvidenceMeta
       activity,
       observation: observation({ subject: name, kind: "service-inventory", ...metadata, severity: health.status, metadata: { displayName, host, dependencies, activity } }),
       runtime: runtime ? { status: text(runtime.status), restarts: typeof runtime.restarts === "number" ? runtime.restarts : undefined, uptime: text(runtime.uptime) } : undefined,
+      capabilities: {
+        restart: {
+          supported: restart?.supported === true,
+          reason: text(restart?.reason) || null,
+        },
+      },
       health,
     }];
   });
@@ -143,7 +157,7 @@ export function previewInventory(observedAt: string): ObservedService[] {
   const host = "windows" as const;
   const dependencies: string[] = [];
   const activity = "Preview fallback — no live observation";
-  return [{ ...metadata, name, displayName, host, dependencies, activity, observation: observation({ subject: name, kind: "service-inventory", ...metadata, severity: "unavailable", metadata: { displayName, host, dependencies, activity } }), health }];
+  return [{ ...metadata, name, displayName, host, dependencies, activity, observation: observation({ subject: name, kind: "service-inventory", ...metadata, severity: "unavailable", metadata: { displayName, host, dependencies, activity } }), capabilities: { restart: { supported: false, reason: "Restart proposals require live trusted inventory." } }, health }];
 }
 
 export function previewLogs(observedAt: string, subject = "service-logs"): ObservedLogs {

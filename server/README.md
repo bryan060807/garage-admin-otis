@@ -4,9 +4,17 @@ This directory is the migrated Node-only Garage control-plane boundary. It keeps
 PM2, Windows filesystem/process access, loopback health probes, and the Fedora
 admin bridge out of Vinext edge route handlers.
 
-The current consolidation slice is read-only. It provides unified service
-inventory, health checks, and bounded logs only. No restart, repair, approval,
-execution, or other state-changing route is mounted.
+The current slice keeps inventory, health checks, and bounded logs read-only and
+adds a guarded `restart-service` proposal workflow: observe, propose, human
+review, then approve or reject. Approval records authority for a future
+workflow only. No restart, execution, verification, arbitrary command, script,
+argument, file-path, or direct executor route is mounted.
+
+Action proposal state is held behind an `ActionStore` interface. This release
+uses the in-memory implementation only: proposals and audit events reset when
+the control-plane process restarts. API responses and the dashboard label this
+storage as volatile. No JSON file, SQLite, Postgres, GAv2 state, worker proposal,
+or memory proposal is used.
 
 `garage-admin-v2` remains the live Garage Admin runtime while this boundary is
 validated for parity. Moving traffic or changing PM2 ownership requires a
@@ -22,7 +30,10 @@ These variables contain only non-secret loopback port configuration. Do not
 rename the live `garage-admin-v2` PM2 process; it remains the rollback target.
 
 ASOS is a future adapter seam. It is not a dependency and no ASOS code is copied
-into this repository.
+into this repository. Proposal records include inactive ASOS-ready fields such
+as `caseId`, `authoritySource`, `evidenceRefs`, `expectedVersion`,
+`idempotencyKey`, and null external/execution/verification results. The server
+does not contact ASOS.
 
 Postgres-backed memory enrichment and observation writes from Garage Admin V2
 are intentionally outside this slice. The service inventory reports that source
@@ -44,6 +55,29 @@ rollback can be enabled only with
 `GARAGE_API_ROLLBACK_BASE_URL` and defaults to `http://127.0.0.1:3010/`.
 Rollback is attempted only when the primary listener cannot be reached, not for
 HTTP failures, redirects, or state-changing requests.
+
+## Guarded action routes
+
+The only mounted action routes are:
+
+- `GET /actions/proposals`
+- `POST /actions/proposals`
+- `GET /actions/proposals/:proposalId`
+- `POST /actions/proposals/:proposalId/approve`
+- `POST /actions/proposals/:proposalId/reject`
+
+Every action POST requires JSON, a bounded body, and `X-AIBRY-AUTH`. The server
+compares it with `GARAGE_API_AUTH_TOKEN` using a timing-safe digest comparison.
+Missing server configuration fails closed with `503`; missing or invalid request
+credentials return `401` or `403`. The token is never returned or logged.
+Read-only service routes retain their existing behavior.
+
+Operator identity is server-owned through `GARAGE_OPERATOR_ID` and
+`GARAGE_OPERATOR_DISPLAY_NAME`; caller identity fields are rejected. Proposal
+TTL is configured by `ACTION_PROPOSAL_TTL_MS`, defaults to `1800000` (30
+minutes), and is clamped between one minute and 24 hours. The frontend proxies
+only the exact allowlisted paths above, applies same-origin checks to mutations,
+and never falls back to GAv2 for state-changing transport failures.
 
 Live GAv2 parity checks are opt-in. With both read-only servers already running,
 set `GARAGE_CONTROL_PLANE_PARITY_TESTS=true` and run `npm run test:server`.

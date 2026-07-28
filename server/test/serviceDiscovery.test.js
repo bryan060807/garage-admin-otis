@@ -45,26 +45,26 @@ function windowsSnapshot(localHttp) {
       ok: true,
       checkedAt: "2026-06-02T12:00:00.000Z",
       statuses: {
-        "garage-admin-v2": healthyPm2("garage-admin-v2", 3010),
+        "garage-admin-otis-control-plane": healthyPm2("garage-admin-otis-control-plane", 3011),
       },
     },
     services: {
-      "garage-admin-v2": {
+      "garage-admin-otis-control-plane": {
         localHttp,
         localPort: {
           method: "tcp",
           ok: true,
           host: "127.0.0.1",
-          port: 3010,
+          port: 3011,
           checkedAt: "2026-06-02T12:00:00.000Z",
-          ownerPid: 3010,
+          ownerPid: 3011,
           ownerMatchesPm2Pid: true,
         },
         pm2: {
           status: "healthy",
           pm2Status: "online",
           warnings: [],
-          pid: 3010,
+          pid: 3011,
         },
       },
     },
@@ -78,7 +78,7 @@ test("PM2 online plus listening port plus HTTP timeout is degraded, not failed",
       method: "http",
       kind: "health-url",
       ok: false,
-      url: "http://127.0.0.1:3010/health",
+      url: "http://127.0.0.1:3011/health",
       checkedAt: "2026-06-02T12:00:00.000Z",
       code: "probe_timeout",
       errorCode: "probe_timeout",
@@ -86,7 +86,7 @@ test("PM2 online plus listening port plus HTTP timeout is degraded, not failed",
     }),
     async () => {
       const result = await serviceDiscovery.listUnifiedServices();
-      const service = result.items.find((item) => item.name === "garage-admin-v2");
+      const service = result.items.find((item) => item.name === "garage-admin-otis-control-plane");
 
       assert.ok(service);
       assert.equal(service.status, "degraded");
@@ -104,12 +104,12 @@ test("healthy direct service checks remain healthy in service discovery", async 
       kind: "health-url",
       ok: true,
       status: 200,
-      url: "http://127.0.0.1:3010/health",
+      url: "http://127.0.0.1:3011/health",
       checkedAt: "2026-06-02T12:00:00.000Z",
     }),
     async () => {
       const result = await serviceDiscovery.listUnifiedServices();
-      const service = result.items.find((item) => item.name === "garage-admin-v2");
+      const service = result.items.find((item) => item.name === "garage-admin-otis-control-plane");
 
       assert.ok(service);
       assert.equal(service.health.status, "healthy");
@@ -120,7 +120,7 @@ test("healthy direct service checks remain healthy in service discovery", async 
   );
 });
 
-test("legacy GAv2 and the Otis control plane keep separate runtime identities and PID evidence", async () => {
+test("the retired GAv2 runtime is absent and Otis retains PM2 PID evidence", async () => {
   const checkedAt = "2026-06-02T12:00:00.000Z";
   await withServiceDiscoveryMocks(
     {
@@ -130,21 +130,15 @@ test("legacy GAv2 and the Otis control plane keep separate runtime identities an
         ok: true,
         checkedAt,
         statuses: {
-          "garage-admin-v2": healthyPm2("garage-admin-v2", 9001),
+          "garage-admin-otis-control-plane": healthyPm2("garage-admin-otis-control-plane", 9002),
         },
       },
       services: {
-        "garage-admin-v2": {
-          localHttp: { method: "http", kind: "health-url", ok: true, status: 200, checkedAt },
-          localPort: { method: "tcp", ok: true, port: 3010, ownerPid: 9001, ownerMatchesPm2Pid: true, checkedAt },
-          pm2: { status: "healthy", pm2Status: "online", warnings: [], pid: 9001 },
-          process: null,
-        },
         "garage-admin-otis-control-plane": {
           localHttp: { method: "http", kind: "health-url", ok: true, status: 200, checkedAt },
-          localPort: { method: "tcp", ok: true, port: 3011, ownerPid: 9002, ownerMatchesPm2Pid: null, checkedAt },
-          pm2: null,
-          process: { status: "healthy", warnings: [], pid: 9002, manager: "node", port: 3011, portOwnerPid: 9002 },
+          localPort: { method: "tcp", ok: true, port: 3011, ownerPid: 9002, ownerMatchesPm2Pid: true, checkedAt },
+          pm2: { status: "healthy", pm2Status: "online", warnings: [], pid: 9002 },
+          process: null,
         },
       },
       error: null,
@@ -154,21 +148,17 @@ test("legacy GAv2 and the Otis control plane keep separate runtime identities an
       const legacy = result.items.find((item) => item.name === "garage-admin-v2");
       const controlPlane = result.items.find((item) => item.name === "garage-admin-otis-control-plane");
 
-      assert.ok(legacy);
+      assert.equal(legacy, undefined);
       assert.ok(controlPlane);
-      assert.equal(legacy.inventory.localPort, 3010);
-      assert.equal(legacy.pid, 9001);
-      assert.equal(legacy.health.checks.localPort.ownerMatchesPm2Pid, true);
-      assert.deepEqual(legacy.warnings, []);
-      assert.equal(legacy.classification.type, "Operator Console");
       assert.equal(controlPlane.inventory.localPort, 3011);
-      assert.equal(controlPlane.manager, "node");
+      assert.equal(controlPlane.manager, "pm2");
       assert.equal(controlPlane.pid, 9002);
       assert.equal(controlPlane.health.checks.localPort.ownerPid, 9002);
+      assert.equal(controlPlane.health.checks.localPort.ownerMatchesPm2Pid, true);
       assert.equal(controlPlane.classification.groupKey, "admin");
       assert.equal(controlPlane.classification.type, "Control Plane");
-      assert.equal(controlPlane.supports.restart, false);
-      assert.equal(controlPlane.supports.logs, false);
+      assert.equal(controlPlane.supports.restart, true);
+      assert.equal(controlPlane.supports.logs, true);
     },
   );
 });
@@ -194,6 +184,7 @@ test("Fedora bridge inventory is merged without a direct Fedora worker route", a
     },
   );
 });
+
 test("unconfigured bridge is exposed as a structured unavailable inventory provider", async () => {
   await withServiceDiscoveryMocks(
     { ok: true, checkedAt: "2026-06-02T12:00:00.000Z", pm2: { ok: true, statuses: {} }, services: {} },

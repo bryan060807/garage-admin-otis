@@ -1,5 +1,5 @@
-import { headers } from "next/headers";
-import { redirect } from "next/navigation";
+import { headers } from "next/headers.js";
+import { redirect } from "next/navigation.js";
 
 export type ChatGPTUser = {
   displayName: string;

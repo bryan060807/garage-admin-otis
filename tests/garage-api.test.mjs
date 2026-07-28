@@ -10,6 +10,7 @@ const originalEnvironment = {
   GARAGE_API_AUTH_TOKEN: process.env.GARAGE_API_AUTH_TOKEN,
   GARAGE_API_ENABLE_DEVELOPMENT_ROLLBACK: process.env.GARAGE_API_ENABLE_DEVELOPMENT_ROLLBACK,
   GARAGE_API_ROLLBACK_BASE_URL: process.env.GARAGE_API_ROLLBACK_BASE_URL,
+  GARAGE_UI_ORIGIN: process.env.GARAGE_UI_ORIGIN,
 };
 
 function restoreEnvironment() {
@@ -26,6 +27,7 @@ function developmentEnvironment() {
   delete process.env.GARAGE_API_AUTH_TOKEN;
   delete process.env.GARAGE_API_ENABLE_DEVELOPMENT_ROLLBACK;
   delete process.env.GARAGE_API_ROLLBACK_BASE_URL;
+  delete process.env.GARAGE_UI_ORIGIN;
 }
 
 test.afterEach(restoreEnvironment);
@@ -105,12 +107,74 @@ test("HTTP failures and redirects never trigger development rollback", async () 
 test("state-changing requests are never eligible for rollback", async () => {
   developmentEnvironment();
   process.env.GARAGE_API_ENABLE_DEVELOPMENT_ROLLBACK = "true";
+  process.env.GARAGE_API_AUTH_TOKEN = "test-action-token";
   let calls = 0;
   global.fetch = async () => {
     calls += 1;
     throw new Error("primary unavailable");
   };
 
-  await assert.rejects(garageApiFetch("/api/actions", { method: "POST", body: "{}" }), GarageApiError);
+  await assert.rejects(
+    garageApiFetch("/actions/proposals", {
+      method: "POST",
+      headers: { "X-AIBRY-OPERATOR-ID": "operator@example.test" },
+      body: "{}",
+    }),
+    GarageApiError,
+  );
   assert.equal(calls, 1);
+});
+
+test("state-changing requests require an operator and forward the trusted Origin", async () => {
+  developmentEnvironment();
+  process.env.GARAGE_API_AUTH_TOKEN = "test-token";
+  const requests = [];
+  global.fetch = async (url, init) => {
+    requests.push({
+      url: String(url),
+      operatorId: new Headers(init.headers).get("X-AIBRY-OPERATOR-ID"),
+      origin: new Headers(init.headers).get("Origin"),
+    });
+    return Response.json({ ok: true, execution: { available: false } });
+  };
+
+  await assert.rejects(
+    garageApiFetch("/actions/proposals", { method: "POST", body: "{}" }),
+    (error) => error instanceof GarageApiError && error.status === 401,
+  );
+  assert.equal(requests.length, 0);
+
+  const response = await garageApiFetch("/actions/proposals", {
+    method: "POST",
+    headers: { "X-AIBRY-OPERATOR-ID": "operator@example.test" },
+    body: "{}",
+  });
+  assert.equal(response.status, 200);
+  assert.deepEqual(requests, [
+    {
+      url: "http://127.0.0.1:3011/actions/proposals",
+      operatorId: "operator@example.test",
+      origin: "http://127.0.0.1:5173",
+    },
+  ]);
+});
+
+test("the upstream allowlist excludes every execution and direct restart path", async () => {
+  developmentEnvironment();
+  process.env.GARAGE_API_AUTH_TOKEN = "test-action-token";
+  let calls = 0;
+  global.fetch = async () => {
+    calls += 1;
+    return Response.json({ ok: true });
+  };
+
+  for (const path of [
+    "/restart",
+    "/execute",
+    "/services/trackmaster-api/restart",
+    "/actions/proposals/11111111-1111-4111-8111-111111111111/execute",
+  ]) {
+    await assert.rejects(garageApiFetch(path, { method: "POST", body: "{}" }), GarageApiError);
+  }
+  assert.equal(calls, 0);
 });

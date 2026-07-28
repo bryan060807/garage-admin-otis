@@ -1,4 +1,7 @@
+import { getAibryIdUser } from "./aibry-id-auth.ts";
+
 const SERVICE_NAME = /^[a-z0-9][a-z0-9-]{0,79}$/;
+const PROPOSAL_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const UPSTREAM_TIMEOUT_MS = 8_000;
 const MAX_UPSTREAM_RESPONSE_BYTES = 256 * 1024;
 
@@ -73,6 +76,42 @@ function isReadOnlyControlPlaneRequest(path: string, init: RequestInit) {
   );
 }
 
+function isAllowedGarageApiRequest(path: string, init: RequestInit) {
+  const method = String(init.method || "GET").toUpperCase();
+  let url: URL;
+  try {
+    url = new URL(path, "http://garage-api.local");
+  } catch {
+    return false;
+  }
+  if (url.origin !== "http://garage-api.local" || url.hash) return false;
+
+  const noQuery = url.searchParams.size === 0;
+  if (method === "GET" && noQuery && (
+    url.pathname === "/services" ||
+    /^\/services\/[a-z0-9][a-z0-9-]{0,79}\/(health|logs)$/.test(url.pathname) ||
+    /^\/actions\/proposals\/[0-9a-f-]+$/.test(url.pathname) && PROPOSAL_ID.test(url.pathname.split("/").at(-1) || "")
+  )) return true;
+
+  if (method === "GET" && url.pathname === "/actions/proposals") {
+    const seen = new Set<string>();
+    for (const [key, value] of url.searchParams) {
+      if (seen.has(key) || !["state", "serviceName"].includes(key)) return false;
+      seen.add(key);
+      if (key === "state" && !["proposed", "approved", "rejected", "expired"].includes(value)) return false;
+      if (key === "serviceName" && !SERVICE_NAME.test(value)) return false;
+    }
+    return true;
+  }
+
+  if (method === "POST" && noQuery && url.pathname === "/actions/proposals") return true;
+  if (method === "POST" && noQuery) {
+    const match = /^\/actions\/proposals\/([^/]+)\/(approve|reject)$/.exec(url.pathname);
+    return Boolean(match && PROPOSAL_ID.test(match[1]));
+  }
+  return false;
+}
+
 export function assertServiceName(value: string): string {
   if (!SERVICE_NAME.test(value)) {
     throw new GarageApiError("Invalid service name.", 400);
@@ -81,34 +120,52 @@ export function assertServiceName(value: string): string {
 }
 
 export async function requireGarageOperator() {
+  const user = await getAibryIdUser();
+  if (!user) {
+    throw new GarageApiError("Sign in with AIBRY ID is required.", 401);
+  }
   return {
-    id: "garage-operator",
-    email: "operator@garage.invalid",
-    name: "Garage Operator",
-    displayName: "Garage Operator",
+    id: user.email,
+    email: user.email,
+    name: user.name,
+    displayName: user.displayName,
   };
 }
 
 export function assertSameOrigin(request: Request) {
   const origin = request.headers.get("origin");
-  if (origin && origin !== new URL(request.url).origin) {
+  if (!origin || origin !== new URL(request.url).origin) {
     throw new GarageApiError("Origin not allowed.", 403);
   }
 }
 
 export async function garageApiFetch(path: string, init: RequestInit = {}): Promise<Response> {
-  if (!path.startsWith("/") || path.startsWith("//")) {
+  if (!path.startsWith("/") || path.startsWith("//") || !isAllowedGarageApiRequest(path, init)) {
     throw new GarageApiError("Invalid Garage API path.", 500);
   }
 
   const token = process.env.GARAGE_API_AUTH_TOKEN;
-  if (!token && process.env.NODE_ENV !== "development") {
+  const stateChanging = String(init.method || "GET").toUpperCase() !== "GET";
+  const operatorId = new Headers(init.headers).get("X-AIBRY-OPERATOR-ID");
+  if (stateChanging && !operatorId) {
+    throw new GarageApiError("Authenticated operator identity is required.", 401);
+  }
+  const trustedOrigin = process.env.GARAGE_UI_ORIGIN ||
+    (process.env.NODE_ENV === "development" ? "http://127.0.0.1:5173" : "");
+  if (stateChanging && !trustedOrigin) {
+    throw new GarageApiError("Trusted Garage UI origin is not configured.", 503);
+  }
+  if (!token && (process.env.NODE_ENV !== "development" || stateChanging)) {
     throw new GarageApiError("Live Garage API credentials are not configured.", 503);
   }
 
   const headers = new Headers(init.headers);
   headers.set("Accept", "application/json");
   if (token) headers.set("X-AIBRY-AUTH", token);
+  if (stateChanging && operatorId) {
+    headers.set("X-AIBRY-OPERATOR-ID", operatorId);
+    headers.set("Origin", trustedOrigin);
+  }
 
   const bases = garageApiBases(isReadOnlyControlPlaneRequest(path, init));
   let response: Response | null = null;

@@ -13,6 +13,30 @@ let baseUrl;
 const calls = {
   health: [],
   logs: [],
+  actions: [],
+};
+
+const actionHandlers = {
+  async listProposals(filters) {
+    calls.actions.push({ operation: "list", filters });
+    return { status: 200, body: { ok: true, items: [], persistence: { volatile: true } } };
+  },
+  async getProposal(proposalId) {
+    calls.actions.push({ operation: "get", proposalId });
+    return { status: 200, body: { ok: true, proposal: { id: proposalId } } };
+  },
+  async createProposal(body) {
+    calls.actions.push({ operation: "create", body });
+    return { status: 201, body: { ok: true, proposal: { id: "created" } } };
+  },
+  async approveProposal(proposalId, body) {
+    calls.actions.push({ operation: "approve", proposalId, body });
+    return { status: 200, body: { ok: true, execution: { available: false } } };
+  },
+  async rejectProposal(proposalId, body) {
+    calls.actions.push({ operation: "reject", proposalId, body });
+    return { status: 200, body: { ok: true, execution: { available: false } } };
+  },
 };
 
 const getProviderSummary = async () => ({
@@ -79,13 +103,31 @@ async function get(path, init) {
   return fetch(`${baseUrl}${path}`, init);
 }
 
+function trustedMutationHeaders(extra = {}) {
+  return {
+    "Content-Type": "application/json",
+    "X-AIBRY-AUTH": "test-action-token",
+    "X-AIBRY-OPERATOR-ID": "garage-operator",
+    Origin: "http://127.0.0.1:5173",
+    ...extra,
+  };
+}
+
 function assertJsonNoStore(response) {
   assert.match(response.headers.get("content-type") || "", /^application\/json\b/i);
   assert.equal(response.headers.get("cache-control"), "no-store");
 }
 
 test.before(async () => {
-  server = await startServer({ host: DEFAULT_HOST, port: 0, handlers, getProviderSummary });
+  server = await startServer({
+    host: DEFAULT_HOST,
+    port: 0,
+    handlers,
+    actionHandlers,
+    actionAuthToken: "test-action-token",
+    actionOperatorId: "garage-operator",
+    getProviderSummary,
+  });
   const address = server.address();
   baseUrl = `http://${address.address}:${address.port}`;
 });
@@ -169,16 +211,167 @@ test("bounded logs preserve the migrated response shape", async () => {
   assert.deepEqual(calls.logs, ["trackmaster-api"]);
 });
 
-test("action and restart routes do not exist", async () => {
+test("only the exact proposal routes exist; execution and restart routes do not", async () => {
   for (const [path, init] of [
     ["/actions", { method: "POST" }],
     ["/services/trackmaster-api/restart", { method: "POST" }],
     ["/restart", { method: "POST" }],
+    ["/execute", { method: "POST" }],
+    ["/actions/proposals/11111111-1111-4111-8111-111111111111/execute", { method: "POST" }],
   ]) {
     const response = await get(path, init);
     assert.equal(response.status, 404);
     assert.equal((await response.json()).error.code, "not_found");
   }
+});
+
+test("read-only proposal routes do not require action mutation credentials", async () => {
+  const list = await get("/actions/proposals?state=proposed&serviceName=trackmaster-api");
+  assert.equal(list.status, 200);
+  assertJsonNoStore(list);
+  assert.deepEqual((await list.json()).items, []);
+
+  const proposalId = "11111111-1111-4111-8111-111111111111";
+  const item = await get(`/actions/proposals/${proposalId}`);
+  assert.equal(item.status, 200);
+  assert.equal((await item.json()).proposal.id, proposalId);
+});
+
+test("action mutations require configured timing-safe token authentication", async () => {
+  const body = JSON.stringify({ actionType: "restart-service" });
+  const missing = await get("/actions/proposals", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body,
+  });
+  assert.equal(missing.status, 401);
+  assert.equal((await missing.json()).error.code, "action_auth_required");
+
+  const originalConsoleError = console.error;
+  const logged = [];
+  console.error = (...entries) => logged.push(entries.join(" "));
+  let invalid;
+  try {
+    invalid = await get("/actions/proposals", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-AIBRY-AUTH": "wrong-action-token" },
+      body,
+    });
+  } finally {
+    console.error = originalConsoleError;
+  }
+  assert.equal(invalid.status, 403);
+  const invalidText = await invalid.text();
+  assert.doesNotMatch(invalidText, /wrong-action-token|test-action-token/);
+  assert.doesNotMatch(logged.join(" "), /wrong-action-token|test-action-token/);
+
+  const valid = await get("/actions/proposals", {
+    method: "POST",
+    headers: trustedMutationHeaders(),
+    body,
+  });
+  assert.equal(valid.status, 201);
+  assert.equal((await valid.json()).proposal.id, "created");
+});
+
+test("action mutations require an authorized operator and trusted Origin", async () => {
+  const body = JSON.stringify({ actionType: "restart-service" });
+
+  const missingOperator = await get("/actions/proposals", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-AIBRY-AUTH": "test-action-token",
+      Origin: "http://127.0.0.1:5173",
+    },
+    body,
+  });
+  assert.equal(missingOperator.status, 401);
+  assert.equal((await missingOperator.json()).error.code, "action_operator_required");
+
+  const wrongOperator = await get("/actions/proposals", {
+    method: "POST",
+    headers: trustedMutationHeaders({ "X-AIBRY-OPERATOR-ID": "unknown-operator" }),
+    body,
+  });
+  assert.equal(wrongOperator.status, 403);
+  assert.equal((await wrongOperator.json()).error.code, "action_operator_forbidden");
+
+  const missingOrigin = await get("/actions/proposals", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-AIBRY-AUTH": "test-action-token",
+      "X-AIBRY-OPERATOR-ID": "garage-operator",
+    },
+    body,
+  });
+  assert.equal(missingOrigin.status, 403);
+  assert.equal((await missingOrigin.json()).error.code, "action_origin_required");
+
+  const wrongOrigin = await get("/actions/proposals", {
+    method: "POST",
+    headers: trustedMutationHeaders({ Origin: "https://evil.example.test" }),
+    body,
+  });
+  assert.equal(wrongOrigin.status, 403);
+  assert.equal((await wrongOrigin.json()).error.code, "action_origin_forbidden");
+
+  const proposalId = "11111111-1111-4111-8111-111111111111";
+  for (const operation of ["approve", "reject"]) {
+    const response = await get(`/actions/proposals/${proposalId}/${operation}`, {
+      method: "POST",
+      headers: trustedMutationHeaders(),
+      body: JSON.stringify({ expectedVersion: 1 }),
+    });
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).execution.available, false);
+  }
+});
+
+test("missing action token configuration fails closed without affecting read-only services", async () => {
+  const closedServer = await startServer({
+    host: DEFAULT_HOST,
+    port: 0,
+    handlers,
+    actionHandlers,
+    actionAuthToken: "",
+    getProviderSummary,
+  });
+  const address = closedServer.address();
+  const closedBase = `http://${address.address}:${address.port}`;
+  try {
+    const mutation = await fetch(`${closedBase}/actions/proposals`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-AIBRY-AUTH": "unused" },
+      body: "{}",
+    });
+    assert.equal(mutation.status, 503);
+    assert.equal((await mutation.json()).error.code, "action_auth_unconfigured");
+    assert.equal((await fetch(`${closedBase}/services`)).status, 200);
+  } finally {
+    await closeServer(closedServer);
+  }
+});
+
+test("POST proposal routes require bounded JSON and reject unsupported methods", async () => {
+  const unsupported = await get("/actions/proposals", { method: "DELETE" });
+  assert.equal(unsupported.status, 405);
+  assert.equal(unsupported.headers.get("allow"), "GET, POST");
+
+  const wrongType = await get("/actions/proposals", {
+    method: "POST",
+    headers: trustedMutationHeaders({ "Content-Type": "text/plain" }),
+    body: "{}",
+  });
+  assert.equal(wrongType.status, 415);
+
+  const oversized = await get("/actions/proposals", {
+    method: "POST",
+    headers: trustedMutationHeaders(),
+    body: JSON.stringify({ value: "x".repeat(33 * 1024) }),
+  });
+  assert.equal(oversized.status, 413);
 });
 
 test("unknown routes return a structured 404", async () => {

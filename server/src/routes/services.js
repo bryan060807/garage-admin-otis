@@ -21,9 +21,10 @@ function createServicesHandlers(dependencies = {}) {
       const result = await discovery.listUnifiedServices();
 
       return {
-        status: result.ok ? 200 : 502,
+        status: Array.isArray(result.items) ? 200 : 502,
         body: {
-          ok: result.ok,
+          ok: Array.isArray(result.items),
+          degraded: !result.ok,
           items: result.items,
           sources: result.sources,
         },

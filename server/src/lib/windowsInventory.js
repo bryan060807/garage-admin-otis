@@ -48,8 +48,8 @@ function garageAdminOtisControlPlaneDefinition(runtimeConfig = config) {
     serviceName: "garage-admin-otis-control-plane",
     displayName: "Garage Admin Otis Control Plane",
     host: "windows",
-    manager: "node",
-    processName: null,
+    manager: "pm2",
+    processName: "garage-admin-otis-control-plane",
     serviceGroup: "admin",
     serviceType: "Control Plane",
     localPort,
@@ -60,14 +60,14 @@ function garageAdminOtisControlPlaneDefinition(runtimeConfig = config) {
         kind: "control-plane",
         endpoint: localUrl,
         healthEndpoint: healthUrl,
-        notes: "Windows-local, Node-only, read-only Otis control-plane listener.",
+        notes: "Windows-local PM2-managed Otis control-plane listener.",
       },
     ],
-    restartSupported: false,
-    logsSupported: false,
+    restartSupported: true,
+    logsSupported: true,
     notes: [
-      "This identity is distinct from the legacy Garage Admin V2 PM2 runtime retained for rollback.",
-      "Restart and log execution are intentionally unavailable in the read-only migration slice.",
+      "Primary Garage Admin control plane after the Garage Admin V2 backend cutover.",
+      "PM2 owns restart and log access; action execution remains gated by the proposal workflow.",
     ],
   };
 }
@@ -149,7 +149,6 @@ const WINDOWS_RUNTIME_INVENTORY = [
       "Restart is approved through the guarded per-service workflow.",
     ],
   },
-  garageAdminRuntimeDefinition(),
   garageAdminOtisControlPlaneDefinition(),
   {
     id: "aibry-masterclass-landing",

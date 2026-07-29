@@ -2,6 +2,7 @@ import { getAibryIdUser } from "./aibry-id-auth.ts";
 
 const SERVICE_NAME = /^[a-z0-9][a-z0-9-]{0,79}$/;
 const PROPOSAL_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const MEMORY_PROPOSAL_NAME = /^(?=.{1,240}$)[A-Za-z0-9][A-Za-z0-9._-]*\.patch\.md$/;
 const UPSTREAM_TIMEOUT_MS = 8_000;
 const MAX_UPSTREAM_RESPONSE_BYTES = 256 * 1024;
 
@@ -78,6 +79,7 @@ function isReadOnlyControlPlaneRequest(path: string, init: RequestInit) {
 
 function isAllowedGarageApiRequest(path: string, init: RequestInit) {
   const method = String(init.method || "GET").toUpperCase();
+  if (path.includes("%") || path.includes("\\") || path.includes("..") || path.includes("//")) return false;
   let url: URL;
   try {
     url = new URL(path, "http://garage-api.local");
@@ -90,7 +92,10 @@ function isAllowedGarageApiRequest(path: string, init: RequestInit) {
   if (method === "GET" && noQuery && (
     url.pathname === "/services" ||
     /^\/services\/[a-z0-9][a-z0-9-]{0,79}\/(health|logs)$/.test(url.pathname) ||
-    /^\/actions\/proposals\/[0-9a-f-]+$/.test(url.pathname) && PROPOSAL_ID.test(url.pathname.split("/").at(-1) || "")
+    /^\/actions\/proposals\/[0-9a-f-]+$/.test(url.pathname) && PROPOSAL_ID.test(url.pathname.split("/").at(-1) || "") ||
+    url.pathname === "/memory/patch-proposals" ||
+    /^\/memory\/patch-proposals\/[^/]+$/.test(url.pathname) &&
+      MEMORY_PROPOSAL_NAME.test(url.pathname.split("/").at(-1) || "")
   )) return true;
 
   if (method === "GET" && url.pathname === "/actions/proposals") {
@@ -107,7 +112,9 @@ function isAllowedGarageApiRequest(path: string, init: RequestInit) {
   if (method === "POST" && noQuery && url.pathname === "/actions/proposals") return true;
   if (method === "POST" && noQuery) {
     const match = /^\/actions\/proposals\/([^/]+)\/(approve|reject)$/.exec(url.pathname);
-    return Boolean(match && PROPOSAL_ID.test(match[1]));
+    if (match) return PROPOSAL_ID.test(match[1]);
+    const memoryMatch = /^\/memory\/patch-proposals\/([^/]+)\/(apply|neutralize)$/.exec(url.pathname);
+    return Boolean(memoryMatch && MEMORY_PROPOSAL_NAME.test(memoryMatch[1]));
   }
   return false;
 }
@@ -133,8 +140,16 @@ export async function requireGarageOperator() {
 }
 
 export function assertSameOrigin(request: Request) {
-  const origin = request.headers.get("origin");
-  if (!origin || origin !== new URL(request.url).origin) {
+  const origin = request.headers.get("origin")?.trim();
+  if (!origin) {
+    throw new GarageApiError("Origin not allowed.", 403);
+  }
+
+  const allowedOrigins = new Set([new URL(request.url).origin]);
+  const configuredOrigin = process.env.GARAGE_UI_ORIGIN?.trim();
+  if (configuredOrigin) allowedOrigins.add(configuredOrigin);
+
+  if (!allowedOrigins.has(origin)) {
     throw new GarageApiError("Origin not allowed.", 403);
   }
 }

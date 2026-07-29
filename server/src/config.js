@@ -1,3 +1,5 @@
+const path = require("node:path");
+
 const { loadRootEnvironment } = require("./envLoader");
 
 loadRootEnvironment();
@@ -18,6 +20,10 @@ function coerceClampedNumber(value, fallback, minimum, maximum) {
 
 function createConfig(environment = process.env) {
   const controlPlanePort = coerceNumber(environment.GARAGE_CONTROL_PLANE_PORT, 3011);
+  const userProfile = environment.USERPROFILE || environment.HOME || "";
+  const garageMemoryRoot =
+    environment.GARAGE_MEMORY_ROOT ||
+    path.join(userProfile, "aibry", "garage_admin_memory");
 
   return {
     host: environment.GARAGE_CONTROL_PLANE_HOST || "127.0.0.1",
@@ -39,6 +45,17 @@ function createConfig(environment = process.env) {
       30 * 60 * 1000,
       60 * 1000,
       24 * 60 * 60 * 1000,
+    ),
+    garageMemoryRoot,
+    garageMemoryWorkerRoot:
+      environment.GARAGE_MEMORY_WORKER_ROOT ||
+      path.join(garageMemoryRoot, "garage_memory_workers"),
+    garageMemoryCommand: environment.GARAGE_MEMORY_COMMAND || "garage-memory",
+    memoryApplyTimeoutMs: coerceClampedNumber(
+      environment.GARAGE_ADMIN_MEMORY_APPLY_TIMEOUT_MS,
+      30_000,
+      1_000,
+      120_000,
     ),
     garageApiAuthToken: environment.GARAGE_API_AUTH_TOKEN || "",
     garageOperatorId: environment.GARAGE_OPERATOR_ID || "garage-operator",

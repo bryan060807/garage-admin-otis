@@ -5,6 +5,7 @@ import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import type { ObservedService } from './observed-evidence';
+import { OTIS_ACTIVITY_LABELS, type OtisActivity } from './otis-voice';
 
 type EnvironmentState = 'live' | 'preview' | 'unavailable';
 type CameraPreset = 'overview' | 'rack' | 'otis';
@@ -14,7 +15,7 @@ type GarageSceneProps = {
   selectedName: string;
   onSelect: (name: string) => void;
   onOtisClick: () => void;
-  otisSpeaking: boolean;
+  otisActivity: OtisActivity;
 };
 
 type SceneStatusProps = {
@@ -434,7 +435,7 @@ function SceneLighting() {
   );
 }
 
-function GarageWorld({ environment, onlineCount, preset, onRackClick, onBenchClick, onOtisClick, otisSpeaking }: SceneStatusProps & { preset: CameraPreset; onRackClick: () => void; onBenchClick: () => void; onOtisClick: () => void; otisSpeaking: boolean }) {
+function GarageWorld({ environment, onlineCount, preset, onRackClick, onBenchClick, onOtisClick, otisActivity }: SceneStatusProps & { preset: CameraPreset; onRackClick: () => void; onBenchClick: () => void; onOtisClick: () => void; otisActivity: OtisActivity }) {
   return (
     <>
       <SceneLighting />
@@ -448,7 +449,7 @@ function GarageWorld({ environment, onlineCount, preset, onRackClick, onBenchCli
         <group onClick={onRackClick}>
           <ServerRack position={[-3.45, 0, -1.15]} rotation={[0, Math.PI / 2, 0]} environment={environment} onlineCount={onlineCount} />
         </group>
-        <OtisForeman speaking={otisSpeaking} onClick={onOtisClick} />
+        <OtisForeman speaking={otisActivity === 'speaking'} onClick={onOtisClick} />
         <ShelvingUnit position={[-3.55, 0, 2.35]} />
         <ShelvingUnit position={[3.55, 0, 1.6]} rotation={[0, Math.PI, 0]} />
         <ToolChest />
@@ -459,7 +460,7 @@ function GarageWorld({ environment, onlineCount, preset, onRackClick, onBenchCli
   );
 }
 
-export default function GarageScene({ services, selectedName, onSelect, onOtisClick, otisSpeaking }: GarageSceneProps) {
+export default function GarageScene({ services, selectedName, onSelect, onOtisClick, otisActivity }: GarageSceneProps) {
   const [preset, setPreset] = useState<CameraPreset>('overview');
   const environment: EnvironmentState = services.some((service) => service.source === 'live')
     ? 'live'
@@ -486,11 +487,11 @@ export default function GarageScene({ services, selectedName, onSelect, onOtisCl
           onRackClick={() => selectedService && onSelect(selectedService.name)}
           onBenchClick={onOtisClick}
           onOtisClick={onOtisClick}
-          otisSpeaking={otisSpeaking}
+          otisActivity={otisActivity}
         />
       </Canvas>
       <div className="pointer-events-none absolute left-3 top-3 rounded-lg border border-white/10 bg-slate-950/70 px-2.5 py-1.5 text-[10px] uppercase tracking-[0.18em] text-slate-300 backdrop-blur-md">
-        {environment === 'live' ? `${onlineCount} online` : environment} · Otis {otisSpeaking ? 'speaking' : 'ready'}
+        {environment === 'live' ? `${onlineCount} online` : environment} · {OTIS_ACTIVITY_LABELS[otisActivity]}
       </div>
       <div className="pointer-events-none absolute inset-x-0 bottom-0 flex items-end justify-center bg-gradient-to-t from-black/75 via-black/20 to-transparent px-3 pb-3 pt-12">
         <div className="pointer-events-auto flex max-w-full gap-1.5 overflow-x-auto rounded-xl border border-emerald-300/20 bg-slate-950/75 p-1.5 backdrop-blur-md">

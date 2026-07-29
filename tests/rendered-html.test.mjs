@@ -68,6 +68,26 @@ test("renders development preview metadata", async () => {
   assert.match(await response.text(), developmentPreviewMeta);
 });
 
+test("renders the authenticated Memory Center without presenting fake history", async () => {
+  const worker = await loadWorker();
+  const response = await worker.fetch(
+    new Request("http://localhost/proposals", {
+      headers: { accept: "text/html", cookie: authenticatedCookie() },
+    }),
+    workerEnvironment,
+    executionContext,
+  );
+  const html = await response.text();
+
+  assert.equal(response.status, 200);
+  assert.match(html, /MEMORY CENTER/);
+  assert.match(html, /APPLIED/);
+  assert.match(html, /NEUTRALIZED/);
+  assert.match(html, /THIS SESSION/);
+  assert.match(html, /Durable history coming next/);
+  assert.match(html, /aria-disabled="true"/);
+});
+
 test("does not render the developer observation inspector in the production operator UI", async () => {
   const worker = await loadWorker();
   const response = await worker.fetch(
@@ -91,6 +111,94 @@ test("does not require a ChatGPT identity header for Garage API bridge requests"
 
   assert.equal(response.status, 503);
   assert.deepEqual(await response.json(), { error: "Live Garage API credentials are not configured." });
+});
+
+test("Otis text and transcription endpoints require the signed-in AIBRY ID operator", async () => {
+  const worker = await loadWorker();
+  const textResponse = await worker.fetch(
+    new Request("http://localhost/api/otis", { headers: { accept: "application/json" } }),
+    workerEnvironment,
+    executionContext,
+  );
+  const form = new FormData();
+  form.append("audio", new Blob([new Uint8Array(512)], { type: "audio/webm" }), "ignored.webm");
+  const transcriptionResponse = await worker.fetch(
+    new Request("http://localhost/api/otis/transcribe", {
+      method: "POST",
+      headers: { origin: "http://localhost" },
+      body: form,
+    }),
+    workerEnvironment,
+    executionContext,
+  );
+
+  assert.equal(textResponse.status, 401);
+  assert.equal(transcriptionResponse.status, 401);
+});
+
+test("authenticated transcription rejects hostile origins and unsupported audio before provider access", async () => {
+  const worker = await loadWorker();
+  const hostileForm = new FormData();
+  hostileForm.append("audio", new Blob([new Uint8Array(512)], { type: "audio/webm" }), "ignored.webm");
+  const hostileResponse = await worker.fetch(
+    new Request("http://localhost/api/otis/transcribe", {
+      method: "POST",
+      headers: { origin: "https://attacker.example", cookie: authenticatedCookie() },
+      body: hostileForm,
+    }),
+    workerEnvironment,
+    executionContext,
+  );
+  const unsupportedForm = new FormData();
+  unsupportedForm.append("audio", new Blob([new Uint8Array(512)], { type: "text/plain" }), "ignored.txt");
+  const unsupportedResponse = await worker.fetch(
+    new Request("http://localhost/api/otis/transcribe", {
+      method: "POST",
+      headers: { origin: "http://localhost", cookie: authenticatedCookie() },
+      body: unsupportedForm,
+    }),
+    workerEnvironment,
+    executionContext,
+  );
+
+  assert.equal(hostileResponse.status, 403);
+  assert.equal(unsupportedResponse.status, 415);
+  assert.deepEqual(await unsupportedResponse.json(), {
+    error: { code: "unsupported_audio", message: "This audio format is not supported." },
+  });
+});
+
+test("authenticated transcription rejects empty and oversized uploads before provider access", async () => {
+  const worker = await loadWorker();
+  const emptyForm = new FormData();
+  emptyForm.append("audio", new Blob([], { type: "audio/webm" }), "ignored.webm");
+  const emptyResponse = await worker.fetch(
+    new Request("http://localhost/api/otis/transcribe", {
+      method: "POST",
+      headers: { origin: "http://localhost", cookie: authenticatedCookie(), "cf-connecting-ip": "192.0.2.20" },
+      body: emptyForm,
+    }),
+    workerEnvironment,
+    executionContext,
+  );
+  const oversizedResponse = await worker.fetch(
+    new Request("http://localhost/api/otis/transcribe", {
+      method: "POST",
+      headers: {
+        origin: "http://localhost",
+        cookie: authenticatedCookie(),
+        "cf-connecting-ip": "192.0.2.21",
+        "content-type": "multipart/form-data; boundary=bounded-test",
+        "content-length": String(7 * 1024 * 1024),
+      },
+      body: "--bounded-test--",
+    }),
+    workerEnvironment,
+    executionContext,
+  );
+
+  assert.equal(emptyResponse.status, 400);
+  assert.equal(oversizedResponse.status, 413);
 });
 
 test("does not attempt a live bridge request until it is configured", async () => {

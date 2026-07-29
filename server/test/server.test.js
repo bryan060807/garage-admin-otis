@@ -14,6 +14,7 @@ const calls = {
   health: [],
   logs: [],
   actions: [],
+  memory: [],
 };
 
 const actionHandlers = {
@@ -36,6 +37,25 @@ const actionHandlers = {
   async rejectProposal(proposalId, body) {
     calls.actions.push({ operation: "reject", proposalId, body });
     return { status: 200, body: { ok: true, execution: { available: false } } };
+  },
+};
+
+const memoryProposalHandlers = {
+  async listProposals() {
+    calls.memory.push({ operation: "list" });
+    return { status: 200, body: { ok: true, items: [], degraded: false } };
+  },
+  async readProposal(name) {
+    calls.memory.push({ operation: "read", name });
+    return { status: 200, body: { ok: true, item: { name, body: "# PATCH" }, degraded: false } };
+  },
+  async applyProposal(name, body) {
+    calls.memory.push({ operation: "apply", name, body });
+    return { status: 200, body: { ok: true, status: "applied", proposal: name } };
+  },
+  async neutralizeProposal(name, body) {
+    calls.memory.push({ operation: "neutralize", name, body });
+    return { status: 200, body: { ok: true, status: "neutralized", proposal: name } };
   },
 };
 
@@ -124,6 +144,7 @@ test.before(async () => {
     port: 0,
     handlers,
     actionHandlers,
+    memoryProposalHandlers,
     actionAuthToken: "test-action-token",
     actionOperatorId: "garage-operator",
     getProviderSummary,
@@ -372,6 +393,99 @@ test("POST proposal routes require bounded JSON and reject unsupported methods",
     body: JSON.stringify({ value: "x".repeat(33 * 1024) }),
   });
   assert.equal(oversized.status, 413);
+});
+
+test("read-only memory proposal routes expose only the exact collection and item paths", async () => {
+  const proposalName = "2026-07-29-memory-review.patch.md";
+  const list = await get("/memory/patch-proposals");
+  assert.equal(list.status, 200);
+  assertJsonNoStore(list);
+  assert.deepEqual((await list.json()).items, []);
+
+  const item = await get(`/memory/patch-proposals/${proposalName}`);
+  assert.equal(item.status, 200);
+  assert.equal((await item.json()).item.name, proposalName);
+
+  const invalid = await get("/memory/patch-proposals/%2e%2e%2foutside.patch.md");
+  assert.equal(invalid.status, 400);
+  assert.equal((await invalid.json()).error.code, "invalid_proposal_path");
+
+  const duplicated = await get(`/memory/patch-proposals/${proposalName}/${proposalName}`);
+  assert.equal(duplicated.status, 400);
+  assert.equal((await duplicated.json()).error.code, "invalid_proposal_path");
+});
+
+test("memory proposal mutations require authentication, configured operator, and trusted Origin", async () => {
+  const proposalName = "2026-07-29-memory-review.patch.md";
+  const path = `/memory/patch-proposals/${proposalName}/apply`;
+  const body = JSON.stringify({ confirmation: `APPLY ${proposalName}` });
+
+  const missingAuthentication = await get(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body,
+  });
+  assert.equal(missingAuthentication.status, 401);
+  assert.equal((await missingAuthentication.json()).error.code, "action_auth_required");
+
+  const wrongOperator = await get(path, {
+    method: "POST",
+    headers: trustedMutationHeaders({ "X-AIBRY-OPERATOR-ID": "wrong-operator" }),
+    body,
+  });
+  assert.equal(wrongOperator.status, 403);
+  assert.equal((await wrongOperator.json()).error.code, "action_operator_forbidden");
+
+  const wrongOrigin = await get(path, {
+    method: "POST",
+    headers: trustedMutationHeaders({ Origin: "https://evil.example.test" }),
+    body,
+  });
+  assert.equal(wrongOrigin.status, 403);
+  assert.equal((await wrongOrigin.json()).error.code, "action_origin_forbidden");
+
+  const applied = await get(path, {
+    method: "POST",
+    headers: trustedMutationHeaders(),
+    body,
+  });
+  assert.equal(applied.status, 200);
+  assert.equal((await applied.json()).status, "applied");
+
+  const neutralized = await get(`/memory/patch-proposals/${proposalName}/neutralize`, {
+    method: "POST",
+    headers: trustedMutationHeaders(),
+    body: JSON.stringify({ confirmation: `NEUTRALIZE ${proposalName}` }),
+  });
+  assert.equal(neutralized.status, 200);
+  assert.equal((await neutralized.json()).status, "neutralized");
+
+  assert.deepEqual(calls.memory.slice(-2), [
+    { operation: "apply", name: proposalName, body: { confirmation: `APPLY ${proposalName}` } },
+    { operation: "neutralize", name: proposalName, body: { confirmation: `NEUTRALIZE ${proposalName}` } },
+  ]);
+});
+
+test("memory proposal mutations require bounded JSON objects and reject unsupported methods", async () => {
+  const proposalName = "2026-07-29-memory-review.patch.md";
+  const applyPath = `/memory/patch-proposals/${proposalName}/apply`;
+  const wrongType = await get(applyPath, {
+    method: "POST",
+    headers: trustedMutationHeaders({ "Content-Type": "text/plain" }),
+    body: "{}",
+  });
+  assert.equal(wrongType.status, 415);
+
+  const oversized = await get(applyPath, {
+    method: "POST",
+    headers: trustedMutationHeaders(),
+    body: JSON.stringify({ confirmation: "x".repeat(33 * 1024) }),
+  });
+  assert.equal(oversized.status, 413);
+
+  const unsupported = await get(`/memory/patch-proposals/${proposalName}`, { method: "DELETE" });
+  assert.equal(unsupported.status, 405);
+  assert.equal(unsupported.headers.get("allow"), "GET");
 });
 
 test("unknown routes return a structured 404", async () => {

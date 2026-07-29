@@ -1,17 +1,19 @@
 const fs = require("node:fs");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
+const { parseEnv } = require("node:util");
 
 const rootDir = path.resolve(__dirname, "..");
 const envFiles = [
-  path.join(rootDir, ".env.local"),
-  path.join(rootDir, ".env"),
   path.resolve(rootDir, "../garage-admin-v2/.env"),
+  path.join(rootDir, ".env"),
+  path.join(rootDir, ".env.local"),
 ];
 
 for (const filePath of envFiles) {
   try {
-    process.loadEnvFile(filePath);
+    const parsed = parseEnv(fs.readFileSync(filePath, "utf8"));
+    Object.assign(process.env, parsed);
   } catch (error) {
     if (error?.code !== "ENOENT") {
       throw new Error(`Failed to load runtime environment from ${path.basename(filePath)}.`, { cause: error });

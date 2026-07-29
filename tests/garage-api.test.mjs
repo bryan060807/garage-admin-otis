@@ -178,3 +178,51 @@ test("the upstream allowlist excludes every execution and direct restart path", 
   }
   assert.equal(calls, 0);
 });
+
+test("the upstream allowlist permits only the exact memory proposal paths and methods", async () => {
+  developmentEnvironment();
+  process.env.GARAGE_API_AUTH_TOKEN = "test-action-token";
+  const proposalName = "2026-07-29-memory-review.patch.md";
+  const requests = [];
+  global.fetch = async (url, init) => {
+    requests.push({ url: String(url), method: init.method || "GET" });
+    return Response.json({ ok: true, items: [] });
+  };
+
+  await garageApiFetch("/memory/patch-proposals");
+  await garageApiFetch(`/memory/patch-proposals/${proposalName}`);
+  await garageApiFetch(`/memory/patch-proposals/${proposalName}/apply`, {
+    method: "POST",
+    headers: { "X-AIBRY-OPERATOR-ID": "operator@example.test" },
+    body: "{}",
+  });
+  await garageApiFetch(`/memory/patch-proposals/${proposalName}/neutralize`, {
+    method: "POST",
+    headers: { "X-AIBRY-OPERATOR-ID": "operator@example.test" },
+    body: "{}",
+  });
+
+  assert.deepEqual(requests.map(({ url, method }) => ({ url, method })), [
+    { url: "http://127.0.0.1:3011/memory/patch-proposals", method: "GET" },
+    { url: `http://127.0.0.1:3011/memory/patch-proposals/${proposalName}`, method: "GET" },
+    { url: `http://127.0.0.1:3011/memory/patch-proposals/${proposalName}/apply`, method: "POST" },
+    { url: `http://127.0.0.1:3011/memory/patch-proposals/${proposalName}/neutralize`, method: "POST" },
+  ]);
+
+  const callCount = requests.length;
+  for (const [path, method = "GET"] of [
+    ["/memory/patch-proposals/notes.md"],
+    ["/memory/patch-proposals/%2e%2e%2foutside.patch.md"],
+    [`/memory/patch-proposals/${proposalName}/execute`, "POST"],
+    ["/memory/patch-proposals?name=anything"],
+  ]) {
+    await assert.rejects(
+      garageApiFetch(path, {
+        method,
+        ...(method === "POST" ? { headers: { "X-AIBRY-OPERATOR-ID": "operator@example.test" } } : {}),
+      }),
+      GarageApiError,
+    );
+  }
+  assert.equal(requests.length, callCount);
+});

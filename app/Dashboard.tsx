@@ -1,7 +1,9 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState, type ComponentType } from "react";
 import OtisConversation from "./OtisConversation";
+import type { OtisActivity } from "./otis-voice";
 import { actionConfirmation, APPROVED_EXECUTION_UNAVAILABLE, normalizeActionProposal, normalizeActionProposals, VOLATILE_ACTION_WARNING, type ActionProposal } from "./action-proposals";
 import { observationId } from "./observation";
 import { createBriefing, normalizeHealth, normalizeLogs, normalizeServiceInventory, previewInventory, previewLogs, type Condition, type ObservedLogs, type ObservedService } from "./observed-evidence";
@@ -45,7 +47,8 @@ export default function Home() {
   const [actionLoading, setActionLoading] = useState(false);
   const [toolMode, setToolMode] = useState<"inspection" | "repair">("inspection");
   const [otisOpen, setOtisOpen] = useState(false);
-  const [GarageSceneComponent, setGarageSceneComponent] = useState<ComponentType<{ services: Service[]; selectedName: string; onSelect: (name: string) => void; onOtisClick: () => void; otisSpeaking: boolean }> | null>(null);
+  const [otisActivity, setOtisActivity] = useState<OtisActivity>("idle");
+  const [GarageSceneComponent, setGarageSceneComponent] = useState<ComponentType<{ services: Service[]; selectedName: string; onSelect: (name: string) => void; onOtisClick: () => void; otisActivity: OtisActivity }> | null>(null);
   const [logs, setLogs] = useState<ObservedLogs>(() => previewLogs(INITIAL_PREVIEW_OBSERVED_AT));
 
   const selected = useMemo(() => services.find((service) => service.name === selectedName) || services[0], [services, selectedName]);
@@ -244,13 +247,14 @@ export default function Home() {
       <header className="topbar">
         <div className="brand">
           <span className="brand-mark">GA</span>
-          <div><strong>GARAGE ADMIN <i>V2</i></strong><small>OPERATOR WORKSPACE · BAY 02</small></div>
+          <div><strong>OTIS <i>CONSOLE</i></strong><small>OPERATOR WORKSPACE · BAY 02</small></div>
         </div>
         <div className="shift-state">
           <span className={`signal ${attention.length ? "amber" : "green"}`} />
           <div><b>{attention.length ? `${attention.length} ITEMS NEED ATTENTION` : "SHIFT NORMAL"}</b><small>{connected ? "LIVE SYSTEM EVIDENCE" : "SAFE PREVIEW DATA"}</small></div>
         </div>
         <div className="top-actions">
+          <Link href="/proposals">MEMORY CENTER</Link>
           <button onClick={refresh}>{loading ? "INSPECTING…" : "↻ INSPECT SHIFT"}</button>
           <button className="icon-button" onClick={() => setOverlay("settings")} aria-label="Connection settings">SET</button>
         </div>
@@ -313,7 +317,7 @@ export default function Home() {
             </div>
           </article>
 
-          {GarageSceneComponent ? <GarageSceneComponent services={services} selectedName={selected.name} onSelect={setSelectedName} onOtisClick={() => setOtisOpen(true)} otisSpeaking={otisOpen} /> : <section className="machine-floor-3d scene-loading" aria-label="Loading interactive machine floor"><div><span>INITIALIZING MACHINE FLOOR</span><b>Bringing the 3D inspection environment online…</b></div></section>}
+          {GarageSceneComponent ? <GarageSceneComponent services={services} selectedName={selected.name} onSelect={setSelectedName} onOtisClick={() => setOtisOpen(true)} otisActivity={otisActivity} /> : <section className="machine-floor-3d scene-loading" aria-label="Loading interactive machine floor"><div><span>INITIALIZING MACHINE FLOOR</span><b>Bringing the 3D inspection environment online…</b></div></section>}
 
           <article className="evidence-panel panel">
             <div className="panel-heading compact">
@@ -388,7 +392,7 @@ export default function Home() {
       {reviewingProposal && <div className="modal-layer" role="dialog" aria-modal="true" aria-labelledby="review-title">
         <div className="approval-modal action-modal"><p className="eyebrow">HUMAN REVIEW · VERSION {reviewingProposal.version}</p><h2 id="review-title">Review {reviewingProposal.actionType}</h2><p><b>{reviewingProposal.serviceName}</b> · {reviewingProposal.id}</p>{reviewingProposal.state === "approved" && <p className="approved-unavailable">{APPROVED_EXECUTION_UNAVAILABLE}</p>}<dl><div><dt>STATE</dt><dd>{reviewingProposal.state}</dd></div><div><dt>EVIDENCE</dt><dd>{reviewingProposal.evidenceRefs.length} references</dd></div><div><dt>EXPIRES</dt><dd>{reviewingProposal.expiresAt}</dd></div></dl><section className="audit-review"><b>AUDIT TIMELINE</b>{reviewingProposal.events.map((event) => <p key={event.id}><span>{event.eventType}</span>{event.timestamp}<small>{event.actorDisplayName} · v{event.version}</small></p>)}</section>{reviewingProposal.state === "proposed" && <><div className="review-switch"><button className={reviewDecision === "approve" ? "active" : ""} onClick={() => { setReviewDecision("approve"); setReviewConfirmation(""); }}>APPROVE</button><button className={reviewDecision === "reject" ? "active reject" : ""} onClick={() => { setReviewDecision("reject"); setReviewConfirmation(""); }}>REJECT</button></div><label className="action-field">TYPE EXACTLY <code>{actionConfirmation(reviewDecision, reviewingProposal.id)}</code><input value={reviewConfirmation} onChange={(event) => setReviewConfirmation(event.target.value)} /></label><label className="action-field">{reviewDecision === "reject" ? "REJECTION NOTE · REQUIRED" : "REVIEW NOTE · OPTIONAL"}<textarea value={reviewNote} maxLength={500} onChange={(event) => setReviewNote(event.target.value)} /></label></>}<p className="volatile-warning">Approval records authority for a future workflow. Execution and verification remain unavailable.</p><div className="modal-actions"><button onClick={() => setReviewingProposal(null)}>CLOSE</button>{reviewingProposal.state === "proposed" && <button className={reviewDecision === "approve" ? "approve" : "reject"} disabled={actionLoading || reviewConfirmation !== actionConfirmation(reviewDecision, reviewingProposal.id) || (reviewDecision === "reject" && reviewNote.trim().length < 8)} onClick={submitReview}>{actionLoading ? "RECORDING…" : `RECORD ${reviewDecision.toUpperCase()}`}</button>}</div></div>
       </div>}
-      {otisOpen && <OtisConversation service={{ displayName: selected.displayName, condition: serviceCondition(selected), activity: selected.activity, warnings: [] }} onClose={() => setOtisOpen(false)} />}
+      {otisOpen && <OtisConversation service={{ displayName: selected.displayName, condition: serviceCondition(selected), activity: selected.activity, warnings: [] }} onActivityChange={setOtisActivity} onClose={() => { setOtisActivity("idle"); setOtisOpen(false); }} />}
       {toast && <div className="toast">{toast}</div>}
     </main>
   );

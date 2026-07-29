@@ -2,8 +2,11 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Garage Admin — Otis",
-  description: "Evidence-first operator workspace",
+  title: "OTIS Console",
+  description: "Evidence-first AI operator workspace",
+  other: {
+    "codex-preview": "development",
+  },
 };
 
 export default function RootLayout({

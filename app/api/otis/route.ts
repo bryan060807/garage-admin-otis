@@ -1,3 +1,5 @@
+import { garageApiErrorResponse, requireGarageOperator } from "../../garage-api.ts";
+
 type ChatMessage = { role: "user" | "assistant"; content: string };
 
 export const dynamic = "force-dynamic";
@@ -27,6 +29,23 @@ function rateLimited(request: Request) {
   return false;
 }
 
+export function isAllowedOrigin(request: Request) {
+  const origin = request.headers.get("origin");
+  if (!origin) return true;
+
+  const allowedOrigins = new Set([new URL(request.url).origin]);
+  const configuredOrigin = process.env.GARAGE_UI_ORIGIN?.trim();
+  if (configuredOrigin) allowedOrigins.add(configuredOrigin);
+
+  const forwardedProto = request.headers.get("x-forwarded-proto");
+  const forwardedHost = request.headers.get("x-forwarded-host");
+  if (forwardedProto && forwardedHost) {
+    allowedOrigins.add(`${forwardedProto}://${forwardedHost}`);
+  }
+
+  return allowedOrigins.has(origin);
+}
+
 function responseText(payload: unknown) {
   if (!payload || typeof payload !== "object") return "";
   const output = (payload as { output?: unknown[] }).output;
@@ -40,12 +59,21 @@ function responseText(payload: unknown) {
 }
 
 export async function GET() {
-  return Response.json({ connected: Boolean(openAIKey()) }, { headers: { "Cache-Control": "no-store" } });
+  try {
+    await requireGarageOperator();
+    return Response.json({ connected: Boolean(openAIKey()) }, { headers: { "Cache-Control": "no-store" } });
+  } catch (error) {
+    return garageApiErrorResponse(error);
+  }
 }
 
 export async function POST(request: Request) {
-  const origin = request.headers.get("origin");
-  if (origin && origin !== new URL(request.url).origin) return Response.json({ error: "Origin not allowed" }, { status: 403 });
+  try {
+    await requireGarageOperator();
+  } catch (error) {
+    return garageApiErrorResponse(error);
+  }
+  if (!isAllowedOrigin(request)) return Response.json({ error: "Origin not allowed" }, { status: 403 });
   if (rateLimited(request)) return Response.json({ error: "Otis is handling enough paperwork for one shift. Try again shortly." }, { status: 429 });
 
   const apiKey = openAIKey();
@@ -75,7 +103,7 @@ export async function POST(request: Request) {
   ];
 
   const instructions = [
-    "You are Otis, the experienced AI foreman inside Garage Admin V2.",
+    "You are Otis, the experienced AI foreman inside OTIS Console.",
     "You are calm, precise, mildly irritable when operational discipline slips, and deeply serious about uptime.",
     "Have a short natural conversation with the operator. Answer in one to three concise sentences, normally under 70 words.",
     "Use only the supplied garage context as operational fact. Never invent metrics, incidents, actions, approvals, or successful outcomes.",

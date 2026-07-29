@@ -5,6 +5,8 @@ const config = require("./config");
 const { ActionDomainError } = require("./actions/actionService");
 const bridgeClient = require("./lib/bridgeClient");
 const actionRoutes = require("./routes/actions");
+const { MemoryProposalError } = require("./routes/memoryProposals");
+const memoryProposalRoutes = require("./routes/memoryProposals");
 const servicesRoutes = require("./routes/services");
 
 const SERVICE_NAME = /^[a-z0-9][a-z0-9-]{0,79}$/;
@@ -169,9 +171,25 @@ function actionFilters(url) {
   return filters;
 }
 
+function memoryProposalRoute(requestUrl) {
+  const rawUrl = String(requestUrl || "");
+  const queryIndex = rawUrl.indexOf("?");
+  const rawPath = queryIndex === -1 ? rawUrl : rawUrl.slice(0, queryIndex);
+  if (!rawPath.startsWith("/memory/patch-proposals")) return null;
+  if (queryIndex !== -1) return { kind: "invalid", name: null };
+  if (rawPath === "/memory/patch-proposals") return { kind: "collection", name: null };
+
+  const match = /^\/memory\/patch-proposals\/([^/]+)(?:\/(apply|neutralize))?$/.exec(rawPath);
+  if (!match || match[1].includes("%") || match[1].includes("\\")) {
+    return { kind: "invalid", name: null };
+  }
+  return { kind: match[2] || "item", name: match[1] };
+}
+
 function createRequestHandler(options = {}) {
   const handlers = options.handlers || servicesRoutes;
   const actions = options.actionHandlers || actionRoutes;
+  const memoryProposals = options.memoryProposalHandlers || memoryProposalRoutes;
   const getProviderSummary = options.getProviderSummary || bridgeClient.getProviderSummary;
   const actionAllowedOrigins = new Set(
     options.actionAllowedOrigins || [
@@ -268,9 +286,52 @@ function createRequestHandler(options = {}) {
         return;
       }
 
+      const matchedMemoryProposalRoute = memoryProposalRoute(request.url);
+      if (matchedMemoryProposalRoute) {
+        if (matchedMemoryProposalRoute.kind === "invalid") {
+          throw new MemoryProposalError(
+            "invalid_proposal_path",
+            "Invalid memory proposal path.",
+            400,
+          );
+        }
+
+        if (matchedMemoryProposalRoute.kind === "collection" && request.method === "GET") {
+          const result = await memoryProposals.listProposals();
+          sendJson(response, result.status, result.body);
+          return;
+        }
+
+        if (matchedMemoryProposalRoute.kind === "item" && request.method === "GET") {
+          const result = await memoryProposals.readProposal(matchedMemoryProposalRoute.name);
+          sendJson(response, result.status, result.body);
+          return;
+        }
+
+        if (request.method === "POST" && ["apply", "neutralize"].includes(matchedMemoryProposalRoute.kind)) {
+          requireActionAuthentication(request, actionAuthToken);
+          requireActionOperator(request, actionOperatorId);
+          requireActionOrigin(request, actionAllowedOrigins);
+          const body = await readJsonBody(request);
+          const result = matchedMemoryProposalRoute.kind === "apply"
+            ? await memoryProposals.applyProposal(matchedMemoryProposalRoute.name, body)
+            : await memoryProposals.neutralizeProposal(matchedMemoryProposalRoute.name, body);
+          sendJson(response, result.status, result.body);
+          return;
+        }
+
+        const allow = ["collection", "item"].includes(matchedMemoryProposalRoute.kind) ? "GET" : "POST";
+        sendJson(response, 405, errorBody("method_not_allowed", "Method not allowed."), { Allow: allow });
+        return;
+      }
+
       sendJson(response, 404, errorBody("not_found", "Route not found."));
     } catch (error) {
-      if (error instanceof ActionDomainError || error instanceof HttpBoundaryError) {
+      if (
+        error instanceof ActionDomainError ||
+        error instanceof HttpBoundaryError ||
+        error instanceof MemoryProposalError
+      ) {
         sendJson(
           response,
           error.status,
